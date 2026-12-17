@@ -171,4 +171,19 @@ reflect this in real time.
     rules fallback, cap trigger, retry-once-then-unscored, fenced/Invalid-JSON
     parsing, and an engine-level fail-soft check). 15 M2 tests green; 63 total.
 
+- **M3 — live tick price feed**: done. Prices now come from a **live, key-free
+  Yahoo Finance adapter** (`YahooPricesAdapter`, `services/ingest/live.py`) that
+  pulls 1m bars for NQ=F / ES=F / GC=F and feeds them through the existing
+  `on_bar` path. This replaces the replay-only price source so the engine
+  computes the intraday move vs session open and the 15m return used by the
+  price-check on the sentiment cards. The live loop's `_live_tick` now handles
+  `PRICES` adapters (batched ingest + one recompute), and `Store.add_bar` de-dups
+  by timestamp so a re-sent day of history never duplicates bars across polls
+  (the in-progress minute bar is refreshed instead). As with every adapter it
+  fails soft: a network/parse error marks the feed unhealthy and is skipped.
+  - Tests: 7 new offline tests — chart parsing (incl. null-bar skipping and empty
+    payloads), HTTP fail-soft, engine-level ingest updating price / session open
+    / 15m return / snapshots, no-duplicate-across-polls, and source disclosure.
+    **70 tests green** total.
+
 - M2–M6: build next, each demonstrated before the following one.
