@@ -1,0 +1,14 @@
+{
+  "articles": [
+    {
+      "url": "https://example.com/fed-cuts",
+      "title": "Fed signals rate cuts as inflation cools",
+      "seendate": "2024-07-10T12:00:00Z"
+    },
+    {
+      "url": "https://example.com/nq-rally",
+      "title": "Nasdaq futures rally on strong earnings",
+      "seendate": "2024-07-10T13:00:00Z"
+    }
+  ]
+}

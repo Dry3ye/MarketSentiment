@@ -7,6 +7,7 @@ free adapters. Both paths share the same store and publish the same message type
 from __future__ import annotations
 
 import asyncio
+import os
 from datetime import datetime, timezone, timedelta
 from typing import Any, Optional
 
@@ -54,6 +55,7 @@ from services.ingest.replay import (
     chrono,
     load,
 )
+from services.ingest.base import AdapterKind, SourceMeta
 from services.analysis.score import Scorer
 from services.api.store import Store
 from services.api.ws import WSHub
@@ -132,13 +134,41 @@ class Engine:
 
     def _register_sources(self) -> None:
         for s in self.config.sources.get("sources", []):
+            is_replay_source = s.get("type") == "replay"
+            enabled = bool(s.get("enabled", True))
+            requires_key = bool(s.get("requires_key", False))
+            approved = bool(s.get("approved", True))
+            has_key = bool(self.config.key_for(s["id"]))
+            note = s.get("params", {}).get("url")
+
+            if self.run_mode == RunMode.LIVE and is_replay_source:
+                # replay file is not a live feed
+                active, mocked, fresh = False, True, False
+                note = note or "replay mode only"
+            elif self.run_mode == RunMode.REPLAY and not is_replay_source:
+                # live vendors are not polled during replay
+                active, mocked, fresh = False, False, False
+                note = note or "live source (replay mode)"
+            else:
+                active = enabled and (not requires_key or has_key) and approved
+                # ToS-blocked / display-only sources (e.g. ForexFactory) are flagged
+                # as not-ingested; the dashboard discloses this instead of faking data.
+                mocked = not approved
+                fresh = active and not mocked
+                if not active:
+                    note = note or ("key required" if requires_key else "disabled")
+                if mocked:
+                    note = note or "ToS-blocked (display only)"
+
             self.store.sources[s["id"]] = Source(
                 id=s["id"],
                 type=SourceType(s.get("type", "news")),
                 weight=float(s.get("weight", 1.0)),
-                enabled=bool(s.get("enabled", True)),
-                health=SourceHealth(ok=not s.get("requires_key", False) or True),
-                note=s.get("params", {}).get("url"),
+                enabled=enabled,
+                health=SourceHealth(ok=active),
+                note=note,
+                fresh=fresh,
+                mocked=mocked,
             )
 
     async def run_replay(self) -> None:
@@ -358,14 +388,23 @@ class Engine:
     # ------------------------------------------------------------------
     # Events / surprise engine
     # ------------------------------------------------------------------
-    async def on_event(self, rec: EventRecord) -> None:
-        event = EconomicEvent(
-            id=rec.id, series_id=rec.series_id, name=rec.name, release_time=rec.release_time,
-            tier=EventTier(rec.tier), forecast=rec.forecast, previous=rec.previous,
-            actual=rec.actual, source=rec.source,
-        )
+    async def on_event(self, rec: Any) -> None:
+        # Accepts both a replay EventRecord and a live EconomicEvent.
+        if isinstance(rec, EconomicEvent):
+            event = rec
+        else:
+            event = EconomicEvent(
+                id=rec.id, series_id=rec.series_id, name=rec.name, release_time=rec.release_time,
+                tier=EventTier(rec.tier), forecast=rec.forecast, previous=rec.previous,
+                actual=rec.actual, source=rec.source,
+            )
         self.store.add_event(event)
         await self.hub.publish("event.update", event.model_dump(mode="json"))
+        # Live macro feeds deliver the actual with the event; apply surprise now.
+        if event.actual is not None:
+            await self._apply_actual(event)
+        else:
+            await self.recompute()
 
     async def on_event_actual(self, rec: EventActualRecord) -> None:
         event = self.store.events.get(rec.id)
@@ -373,20 +412,24 @@ class Engine:
             return
         event.actual = rec.actual
         event.first_read_at = rec.release_time  # replay timeline, not wall-clock
-        # compute surprise against prior history for this series
+        await self._apply_actual(event)
+
+    async def _apply_actual(self, event: EconomicEvent) -> None:
+        """Compute the surprise z-score for a released event and move the cards."""
         history = list(self._surprise_history.get(event.series_id, []))
         series_cfg = next(
             (s for s in self.config.events.get("series", []) if s["id"] == event.series_id), None
         )
         typical = float(series_cfg.get("typical_surprise", 0.1)) if series_cfg else 0.1
         event = compute_surprise(event, history, default_sigma=typical)
-        self._surprise_history.setdefault(event.series_id, []).append(
-            (event.actual - event.forecast) if (event.actual is not None and event.forecast is not None) else 0.0
-        )
+        if event.actual is not None and event.forecast is not None:
+            self._surprise_history.setdefault(event.series_id, []).append(event.actual - event.forecast)
+        if event.first_read_at is None:
+            event.first_read_at = event.release_time
         self.store.add_event(event)
         await self.hub.publish("event.update", event.model_dump(mode="json"))
-        # a released surprise moves the cards: synthesise a scored story
-        await self._synthetic_event_story(event)
+        if event.surprise_z is not None:
+            await self._synthetic_event_story(event)
         await self.recompute()
 
     async def _synthetic_event_story(self, event: EconomicEvent) -> None:
@@ -423,7 +466,7 @@ class Engine:
         story = Story(
             id=f"ev-{self._counter:05d}", cluster_id=f"evt-{event.id}",
             headline=f"{event.name}: {event.actual} (surprise {z:+.2f}σ)",
-            first_seen=rec.release_time, item_count=1, source_count=1,
+            first_seen=event.first_read_at or event.release_time, item_count=1, source_count=1,
             source_ids=["calendar"], status=StoryStatus.CONFIRMED, latest_score=out,
             category=category, summary=out.summary, is_new_information=True,
             invalidated_if=out.invalidated_if,
@@ -523,10 +566,10 @@ class Engine:
     # ------------------------------------------------------------------
     # Live mode (free adapters, key-gated)
     # ------------------------------------------------------------------
-    async def run_live(self) -> None:
+    def _build_live_adapters(self) -> list[SourceAdapter]:
         from services.ingest import live as live_mod
-        from services.ingest.base import SourceMeta, AdapterKind
-        adapters = []
+
+        adapters: list[SourceAdapter] = []
         for s in self.config.sources.get("sources", []):
             cls = live_mod.LIVE_ADAPTERS.get(s["id"])
             if not cls:
@@ -541,22 +584,52 @@ class Engine:
             if key:
                 params["api_key"] = key
             adapters.append(cls(meta, params))
+        return adapters
 
+    async def run_live(self, max_ticks: int | None = None) -> None:
+        adapters = self._build_live_adapters()
+        self._live_adapters = adapters
+        interval = float(os.environ.get("LIVE_POLL_SECONDS", "30"))
+        ticks = 0
         while True:
-            for ad in adapters:
-                has_key = bool(self.config.key_for(ad.id))
-                if not ad.is_active(has_key):
-                    continue
-                try:
-                    if getattr(ad, "kind", None) == AdapterKind.CALENDAR and hasattr(ad, "fetch_events"):
-                        for ev in await ad.fetch_events():
-                            await self.on_event(ev)
-                    elif hasattr(ad, "poll"):
-                        for item in await ad.poll():
-                            await self.on_news_item(item)
-                except Exception as e:  # noqa: BLE001
-                    ad.health = SourceHealth(ok=False, last_error=str(e)[:200])
-            await asyncio.sleep(30)
+            await self._live_tick(adapters)
+            ticks += 1
+            if max_ticks is not None and ticks >= max_ticks:
+                break
+            await asyncio.sleep(interval)
+
+    async def _live_tick(self, adapters: list[SourceAdapter]) -> None:
+        for ad in adapters:
+            has_key = bool(self.config.key_for(ad.id))
+            if not ad.is_active(has_key):
+                self._mark_source(ad)
+                continue
+            try:
+                if ad.kind == AdapterKind.CALENDAR and hasattr(ad, "fetch_events"):
+                    for ev in await ad.fetch_events():
+                        await self.on_event(ev)
+                elif hasattr(ad, "poll"):
+                    for item in await ad.poll():
+                        await self.on_news_item(item)
+            except Exception as e:  # noqa: BLE001
+                ad.health = SourceHealth(
+                    ok=False, last_error=str(e)[:200],
+                    consecutive_failures=ad.health.consecutive_failures + 1,
+                )
+            self._mark_source(ad)
+
+    def _mark_source(self, ad: SourceAdapter) -> None:
+        src = self.store.sources.get(ad.id)
+        if src is None:
+            return
+        active = ad.is_active(bool(self.config.key_for(ad.id)))
+        if not active:
+            # missing key / disabled / ToS-blocked -> disclosed as not feeding
+            src.fresh = False
+            return
+        # sync health + freshness from the adapter's own health report
+        src.fresh = ad.health.ok
+        src.health = ad.health
 
     async def on_news_item(self, item: RawItem) -> None:
         # adapt a RawItem into the news path

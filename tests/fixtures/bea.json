@@ -1,0 +1,10 @@
+{
+  "BEAAPI": {
+    "Results": {
+      "Data": [
+        { "TimePeriod": "2024Q2", "DataValue": "<span>2.8</span>", "SeriesName": "Gross domestic product", "TableName": "T10105" },
+        { "TimePeriod": "2024Q1", "DataValue": "3.4", "SeriesName": "Gross domestic product", "TableName": "T10105" }
+      ]
+    }
+  }
+}

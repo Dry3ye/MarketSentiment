@@ -1,0 +1,18 @@
+[
+  {
+    "title": "CPI",
+    "country": "US",
+    "date": "2024-07-11T12:30:00Z",
+    "impact": "High",
+    "forecast": "0.3",
+    "previous": "0.4"
+  },
+  {
+    "title": "Non-Farm Employment Change",
+    "country": "US",
+    "date": "2024-07-05T12:30:00Z",
+    "impact": "High",
+    "forecast": "190",
+    "previous": "206"
+  }
+]
