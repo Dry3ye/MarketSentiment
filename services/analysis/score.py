@@ -6,12 +6,15 @@ the engine falls back to rules when the cap is reached (brief §8, §15).
 """
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 
 from mse_common.llm import LLMProvider, ScoreFailed
 from mse_common.math.rules import score_text
 from mse_common.schemas import ScoreOutput
+
+log = logging.getLogger("mse.scorer")
 
 
 @dataclass
@@ -60,11 +63,16 @@ class Scorer:
                     out = await self.llm.score(text, context)  # type: ignore[union-attr]
                     self._spend += cost
                     return ScoreResult(out, getattr(self.llm, "model", "llm"), cost, False, True)
-                except ScoreFailed:
-                    # retry-once-then-unscored rule
+                except ScoreFailed as exc:
+                    # retry-once-then-unscored rule (brief §8): never crash the pipeline
+                    log.warning("LLM scoring failed for a story; marking it unscored and "
+                                "continuing with rules on a later story: %s", exc)
                     return ScoreResult(None, getattr(self.llm, "model", "llm"), 0.0, True, True)
             else:
                 self.cap_reached = True
+                log.warning("Daily LLM spend cap of $%.2f reached (spent $%.4f); "
+                            "falling back to the rules scorer for the rest of the session.",
+                            self.daily_cap_usd, self._spend)
 
         out = score_text(text)
         return ScoreResult(out, "rules-v1", 0.0, False, False)

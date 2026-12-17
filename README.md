@@ -134,6 +134,16 @@ cd apps/web && npm run build                            # frontend typecheck+bui
 RUN_MODE=live FINNHUB_API_KEY=xxx FRED_API_KEY=yyy BLS_API_KEY=zzz uvicorn services.api.main:app
 # or set the keys in .env (FRED_API_KEY / BLS_API_KEY / BEA_API_KEY / FINNHUB_API_KEY / MARKETAUX_API_KEY)
 ```
+
+Optional LLM scoring (M2) — add your own OpenRouter free-tier key to let the
+engine score stories with a model instead of the rules fallback:
+
+```bash
+OPENROUTER_API_KEY=sk-or-...            # enables LLM scoring
+OPENROUTER_MODEL=meta-llama/llama-3.3-8b-instruct:free   # any :free model id
+DAILY_CAP=5.0                          # USD/day hard cap; falls back to rules past it
+USE_LLM=true                           # set false to force the rules scorer
+```
 Keyless sources (GDELT, RSS) work immediately; keyed sources activate once their
 key is present and otherwise show as *stale / key required*. ForexFactory shows as
 *blocked* until the owner approves its ToS. The dashboard's feed‑status chips
@@ -143,5 +153,22 @@ reflect this in real time.
 > live adapters are verified by parser unit tests against recorded fixtures and by
 > a fixture‑driven loop integration test. Against real keys + network they fetch
 > live data; without network they degrade to *stale* exactly as designed.
+
+- **M2 — LLM scoring (OpenRouter free tier)**: done. The engine now scores
+  each story with an OpenAI-compatible LLM (OpenRouter `:free` models by
+  default) when `OPENROUTER_API_KEY` is present, behind the `Scorer` in
+  `services/analysis/score.py`. Behaviour matches the brief (§8, §15):
+  - The daily spend cap (`DAILY_CAP`, default \$5) is enforced; once reached the
+    engine **falls back to the rules scorer** for the rest of the session and
+    logs a visible warning.
+  - A model call that fails validation is **retried once**, then the story is
+    **marked unscored** (never crashes the pipeline) and a warning is logged.
+  - With no key (or `USE_LLM=false`) it uses the auditable rules scorer —
+    the engine stays fully functional keyless.
+  - Honesty preserved: no fabricated win-rate; unscored stories are shown as
+    pending/unscored, not silently dropped.
+  - Tests: offline provider + `Scorer` unit/integration tests (LLM success,
+    rules fallback, cap trigger, retry-once-then-unscored, fenced/Invalid-JSON
+    parsing, and an engine-level fail-soft check). 15 M2 tests green; 63 total.
 
 - M2–M6: build next, each demonstrated before the following one.
