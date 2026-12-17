@@ -1,0 +1,36 @@
+# Scoring weights and constants (brief §8, §9). Adjust here, not in code.
+# magnitude numeric values feed the contribution formula.
+
+magnitude:
+  low: 0.25
+  medium: 0.5
+  high: 0.75
+  extreme: 1.0
+
+# aggregation (brief §9)
+k: 1.0                      # tanh(sum(contrib)/k) -> score (tuned so one strong
+                             # story reads clearly bullish/bearish, many saturate)
+M: 2.0                      # sum|contrib| at which conviction saturates to 1
+default_half_life_minutes: 180
+novelty_new: 1.0            # is_new_information = true
+novelty_not_new: 0.4        # already known / priced in
+mixed_agreement_threshold: 0.35   # agreement below this with evidence => Mixed
+evidence_min: 0.05          # below this sum|contrib| => No material news
+
+# source weights (multiplier on each contribution). Keyed by source id.
+source_weights:
+  replay: 1.0
+  finnhub: 1.0
+  marketaux: 0.9
+  forexfactory: 0.8
+  fred: 1.0
+  bls: 1.0
+  gdelt: 0.5
+  sec: 1.0
+  cftc: 0.8
+  rss: 0.9
+
+# conviction label boundaries (0..1)
+conviction_labels:
+  low: 0.33
+  medium: 0.66

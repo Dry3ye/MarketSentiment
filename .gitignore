@@ -1,0 +1,23 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node
+node_modules/
+dist/
+apps/web/dist/
+
+# Secrets / local env
+.env
+.env.local
+
+# Generated
+data/replay/*.jsonl
+# ...except the canonical demo session, so the repo runs keyless on clone:
+!data/replay/session_1.jsonl
+*.log
+
+# TS build info
+*.tsbuildinfo

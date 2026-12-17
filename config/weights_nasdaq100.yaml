@@ -1,0 +1,37 @@
+# Nasdaq-100 largest weights, for earnings dates and headline tracking (brief §3).
+# Loaded from this dated file; the dashboard shows its age so stale weights are visible.
+as_of: "2026-09-30"
+source: "Nasdaq index publication (illustrative weights, not live)"
+note: "Edit as_of when you refresh. Weights are approximate and for prioritisation only."
+
+top:
+  - symbol: AAPL
+    name: Apple
+    weight: 0.112
+  - symbol: MSFT
+    name: Microsoft
+    weight: 0.098
+  - symbol: NVDA
+    name: NVIDIA
+    weight: 0.090
+  - symbol: AMZN
+    name: Amazon
+    weight: 0.061
+  - symbol: GOOGL
+    name: Alphabet
+    weight: 0.058
+  - symbol: META
+    name: Meta Platforms
+    weight: 0.055
+  - symbol: AVGO
+    name: Broadcom
+    weight: 0.047
+  - symbol: TSLA
+    name: Tesla
+    weight: 0.041
+  - symbol: GOOG
+    name: Alphabet (Class C)
+    weight: 0.040
+  - symbol: NFLX
+    name: Netflix
+    weight: 0.035

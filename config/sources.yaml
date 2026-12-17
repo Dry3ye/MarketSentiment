@@ -1,0 +1,105 @@
+# Source registry (brief §4). Each adapter is behind an interface so a vendor
+# can be swapped without touching business logic. licence flags decide what the
+# engine may do with a source; a source with unknown flags is DISABLED until the
+# owner approves it. requires_key sources stay disabled until their key exists.
+#
+# NOTE on the free plan chosen by the owner: Databento / FMP / Benzinga (paid in
+# the original brief) are replaced by free adapters (replay files, Forex Factory
+# unofficial weekly JSON, FRED/BLS/BEA official, Finnhub/Marketaux free tiers,
+# GDELT, SEC EDGAR, CFTC, publisher RSS). Forex Factory is unofficial and ToS-
+# restricted; it is left display-only and must be approved by the owner.
+
+sources:
+  - id: replay
+    type: replay
+    enabled: true
+    weight: 1.0
+    licence: {store: true, display: true, ai_processing: true}
+    requires_key: false
+    params:
+      path: data/replay/session_1.jsonl
+
+  - id: forexfactory
+    type: calendar
+    enabled: true            # display only; ToS approval required for storage/AI
+    weight: 0.8
+    licence: {store: false, display: true, ai_processing: false}
+    requires_key: false
+    approved: false          # owner must set true after reviewing ToS
+    params:
+      url: https://nfs.faireconomy.media/ff_calendar_thisweek.json
+
+  - id: fred
+    type: calendar
+    enabled: true
+    weight: 1.0
+    licence: {store: true, display: true, ai_processing: false}
+    requires_key: true
+    params: {}
+
+  - id: bls
+    type: calendar
+    enabled: true
+    weight: 1.0
+    licence: {store: true, display: true, ai_processing: false}
+    requires_key: true
+    params: {}
+
+  - id: bea
+    type: calendar
+    enabled: true
+    weight: 1.0
+    licence: {store: true, display: true, ai_processing: false}
+    requires_key: true
+    params: {}
+
+  - id: finnhub
+    type: news
+    enabled: true
+    weight: 1.0
+    licence: {store: true, display: true, ai_processing: false}
+    requires_key: true
+    params: {}
+
+  - id: marketaux
+    type: news
+    enabled: true
+    weight: 0.9
+    licence: {store: true, display: true, ai_processing: false}
+    requires_key: true
+    params: {}
+
+  - id: gdelt
+    type: geo
+    enabled: true            # noisy: require corroboration before scoring up
+    weight: 0.5
+    licence: {store: true, display: true, ai_processing: false}
+    requires_key: false
+    params: {}
+
+  - id: sec
+    type: filings
+    enabled: true
+    weight: 1.0
+    licence: {store: true, display: true, ai_processing: false}
+    requires_key: false
+    params: {}
+
+  - id: cftc
+    type: positioning
+    enabled: true            # weekly, lagged: context only
+    weight: 0.8
+    licence: {store: true, display: true, ai_processing: false}
+    requires_key: false
+    params: {}
+
+  - id: rss
+    type: news
+    enabled: true
+    weight: 0.9
+    licence: {store: true, display: true, ai_processing: false}
+    requires_key: false
+    params:
+      feeds:
+        - {name: "Reuters Markets", url: "https://www.reuters.com/markets/feed"}
+        - {name: "CNBC Finance", url: "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01"}

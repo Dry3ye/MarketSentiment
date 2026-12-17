@@ -1,0 +1,68 @@
+# Instrument -> driver mapping (brief §3). Edit here, never in code.
+# "continuous_symbol" uses Databento volume-weighted front-month notation.
+# Free alternative for live prices: Yahoo Finance futures (NQ=F, ES=F, GC=F)
+# via the prices adapter; replay mode uses recorded files and needs no symbol feed.
+
+instruments:
+  NQ:
+    name: E-mini Nasdaq-100
+    per_point: 20          # $20 per point
+    mini_per_point: 2       # MNQ $2
+    tick: 0.25
+    continuous_symbol: NQ.v.0
+    contract_code_example: NQZ6
+    main_drivers:
+      - Fed path
+      - Real yields
+      - Mega-cap tech earnings and guidance
+      - AI and semiconductor news
+    secondary_drivers:
+      - Export controls
+      - Tariffs
+      - Antitrust
+      - Risk appetite
+  ES:
+    name: E-mini S&P 500
+    per_point: 50          # $50 per point
+    mini_per_point: 5       # MES $5
+    tick: 0.25
+    continuous_symbol: ES.v.0
+    contract_code_example: ESZ6
+    main_drivers:
+      - Fed path
+      - Growth and inflation data
+      - Earnings breadth
+      - Yields
+    secondary_drivers:
+      - Fiscal policy
+      - Credit stress
+      - Geopolitics
+      - Oil shocks
+  GC:
+    name: COMEX Gold
+    per_point: 100         # $100 per point
+    mini_per_point: 10      # MGC $10
+    tick: 0.10
+    continuous_symbol: GC.v.0
+    contract_code_example: GCZ6
+    main_drivers:
+      - Real yields
+      - US dollar
+      - Fed path
+      - Safe-haven demand
+    secondary_drivers:
+      - Central bank buying
+      - Inflation fear
+      - ETF flows
+      - China and India demand
+
+cross_asset_context:        # same CME feed, rate/dollar proxies (brief §3)
+  - ZN   # 10Y Treasury note future
+  - ZT   # 2Y Treasury note future
+  - "6E" # Euro FX future (dollar proxy)
+  - "6J" # Yen FX future (dollar proxy)
+
+roll:
+  warning_days_before: 3    # warn the owner near a contract roll
+  # Never compute a return across a roll without adjusting for the price gap.
+  adjust_for_gap: true
