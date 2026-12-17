@@ -23,17 +23,23 @@ export function FeedStatus() {
   return (
     <div className="flex flex-wrap gap-2">
       {sources.map((s) => {
-        const stale = s.fresh === false;
         const mocked = s.mocked === true;
-        const status = mocked ? "simulated" : stale ? "stale" : "live";
+        const stale = s.fresh === false && !mocked;
+        const status = mocked ? "blocked" : stale ? "stale" : "live";
         const color = mocked
           ? "text-amber-300 border-amber-500/40"
           : stale
           ? "text-red-300 border-red-500/40"
           : "text-emerald-300 border-emerald-500/40";
+        const label = mocked
+          ? `${KIND_TEXT[s.type] ?? s.type}: blocked`
+          : stale
+          ? `${KIND_TEXT[s.type] ?? s.type}: stale`
+          : `${KIND_TEXT[s.type] ?? s.type}: live`;
         return (
-          <span key={s.id} className={`text-xs border rounded px-2 py-0.5 ${color}`}>
-            {KIND_TEXT[s.type] ?? s.type}: {status}
+          <span key={s.id} title={s.note} className={`text-xs border rounded px-2 py-0.5 ${color}`}>
+            {label}
+            {s.note ? <span className="opacity-70"> · {s.note}</span> : null}
           </span>
         );
       })}

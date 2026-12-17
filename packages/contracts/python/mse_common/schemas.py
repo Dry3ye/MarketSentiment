@@ -61,6 +61,9 @@ class Source(BaseModel):
     enabled: bool = True
     health: SourceHealth = Field(default_factory=SourceHealth)
     note: Optional[str] = None
+    # runtime disclosure flags consumed by the dashboard's feed-status chips
+    fresh: bool = True  # False => missing / stale / not currently feeding
+    mocked: bool = False  # True => simulated data (never true for a real live feed)
 
 
 class RawItem(BaseModel):

@@ -102,6 +102,7 @@ export interface SourceState {
   fresh?: boolean;
   mocked?: boolean;
   status?: string;
+  note?: string;
 }
 
 export interface HealthResponse {

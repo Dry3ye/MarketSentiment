@@ -47,10 +47,14 @@ class SourceAdapter(ABC):
             return False
         return True
 
-    @abstractmethod
     async def poll(self) -> list[RawItem]:
-        """Return new normalised items since last poll (empty if none)."""
-        raise NotImplementedError
+        """Return new normalised items since last poll (empty if none).
+
+        Calendar/macro adapters instead implement ``fetch_events``; the default
+        here returns no items so the class is concrete and the live loop can treat
+        any adapter uniformly.
+        """
+        return []
 
     async def healthcheck(self) -> SourceHealth:
         return self.health

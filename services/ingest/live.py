@@ -1,27 +1,40 @@
-"""Free live adapters (brief §4 adapted to free/open sources).
+"""Free live adapters (brief §4, adapted to free/open sources only).
 
-Databento (paid) -> replay files or Yahoo Finance futures for prices.
-FMP/Benzinga (paid) -> Forex Factory weekly JSON (forecast/previous, unofficial,
-display-only) + official FRED/BLS/BEA for actuals and previous.
-All adapters fail soft: on missing key or HTTP error they mark health unhealthy
-and return [], so the engine greys the source instead of crashing.
+Replaces every paid source in the original brief with a free equivalent behind the
+same ``SourceAdapter`` interface so the engine and UI never change:
 
-NOTE: Forex Factory's terms restrict automated use; it is left display-only and
-must be licence-approved in sources.yaml before storage/AI processing. Yahoo
-Finance is for a private screen only and is not licensed for redistribution.
+  * News:        GDELT (no key), publisher RSS (no key), Finnhub free (key),
+                 Marketaux free (key)
+  * Macro/cal:   FRED (key), BLS (key), BEA (key), ForexFactory (display-only,
+                 ToS-blocked -> disabled by default)
+  * Positioning: CFTC COT (no key) — context only
+  * Filings:     SEC EDGAR (no key) — stubbed for M1
+
+Every adapter fails soft: on missing key, HTTP error, or unparseable payload it
+marks its health unhealthy and returns ``[]`` (or ``None``), so the engine greys
+the source instead of crashing. Parsing is separated from fetching
+(``_parse_*`` helpers) so it can be unit-tested with recorded fixtures even where
+the sandbox has no outbound network to the vendor.
 """
 from __future__ import annotations
 
+import csv
+import hashlib
+import io
 import json
 import re
 from datetime import datetime, timezone
+from typing import Any, Optional
 
 import httpx
 
-from mse_common.schemas import EconomicEvent, EventTier, RawItem, SourceHealth
+from mse_common.enums import EventTier
+from mse_common.schemas import EconomicEvent, RawItem, SourceHealth
 from .base import AdapterKind, SourceAdapter, SourceMeta
 
-_HEADERS = {"User-Agent": "MarketSentimentEngine/0.1 (private research)"}
+_HEADERS = {
+    "User-Agent": "MarketSentimentEngine/0.1 (private research; not redistributed)",
+}
 
 
 def _now() -> datetime:
@@ -29,97 +42,132 @@ def _now() -> datetime:
 
 
 def _hash(text: str, url: str | None) -> str:
-    import hashlib
     return hashlib.sha256(((url or "") + text.lower()).encode()).hexdigest()[:16]
 
 
-# --------------------------------------------------------------------------
-# Forex Factory — free weekly JSON, forecast + previous only, current week
-# --------------------------------------------------------------------------
-class ForexFactoryAdapter(SourceAdapter):
-    kind = AdapterKind.CALENDAR
+def _to_dt(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc)
+    s = str(value).replace("Z", "+00:00")
+    return datetime.fromisoformat(s).astimezone(timezone.utc)
 
-    async def fetch_events(self) -> list[EconomicEvent]:
-        url = self.params.get("url", "https://nfs.faireconomy.media/ff_calendar_thisweek.json")
+
+def _num(s: Any) -> Optional[float]:
+    """Parse a possibly '+'/'-' prefixed or HTML-wrapped number; None if not numeric."""
+    if s is None:
+        return None
+    if isinstance(s, (int, float)):
+        return float(s)
+    txt = re.sub(r"<[^>]+>", "", str(s))  # strip HTML spans (BEA)
+    m = re.search(r"-?\d+(?:\.\d+)?", txt)
+    return float(m.group()) if m else None
+
+
+# ---------------------------------------------------------------------------
+# GDELT — free, no key; noisy, so it carries a low weight in sources.yaml
+# ---------------------------------------------------------------------------
+class GdeltAdapter(SourceAdapter):
+    kind = AdapterKind.NEWS
+
+    async def poll(self) -> list[RawItem]:
+        url = self.params.get(
+            "url",
+            "https://api.gdeltproject.org/api/v2/doc/doc?query="
+            "(tariff%20OR%20fed%20OR%20earnings%20OR%20inflation)&mode=ArtList&format=json&maxrecords=50",
+        )
         try:
             async with httpx.AsyncClient(timeout=15, headers=_HEADERS) as c:
                 r = await c.get(url)
                 r.raise_for_status()
-                data = r.json()
-            out: list[EconomicEvent] = []
-            for row in data:
-                ts = self._parse_date(row.get("date"))
-                if ts is None:
-                    continue
-                tier = {"High": EventTier.T1, "Medium": EventTier.T2, "Low": EventTier.T3}.get(
-                    row.get("impact"), EventTier.T3
-                )
-                out.append(
-                    EconomicEvent(
-                        id="ff-" + re.sub(r"\W+", "-", str(row.get("title", "")))[:40]
-                        + "-" + ts.strftime("%Y%m%d%H%M"),
-                        series_id=re.sub(r"\W+", "_", str(row.get("title", "unknown")).lower())[:40],
-                        name=str(row.get("title", "unknown")),
-                        release_time=ts,
-                        tier=tier,
-                        forecast=self._num(row.get("forecast")),
-                        previous=self._num(row.get("previous")),
-                        actual=None,
-                        source="forexfactory",
-                    )
-                )
+                data = r.json().get("articles", [])
+            items = self._parse(data)
             self.health = SourceHealth(ok=True, last_ok_at=_now())
-            return out
+            return items
         except Exception as e:  # noqa: BLE001
             self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
             return []
 
+    def _parse(self, articles: list[dict]) -> list[RawItem]:
+        out: list[RawItem] = []
+        for i, a in enumerate(articles):
+            url = a.get("url")
+            title = a.get("title") or ""
+            if not title:
+                continue
+            out.append(
+                RawItem(
+                    id=f"gdelt-{_hash(title, url)}-{i}",
+                    source=self.id,
+                    external_id=str(url or i),
+                    url=url,
+                    title=title,
+                    text=title,
+                    published_at=self._dt(a.get("seendate")),
+                    received_at=_now(),
+                    processed_at=_now(),
+                )
+            )
+        return out
+
     @staticmethod
-    def _parse_date(s: str | None) -> datetime | None:
+    def _dt(s: Any) -> datetime:
         if not s:
-            return None
-        s = s.replace("Z", "+00:00")
+            return _now()
+        return datetime.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+
+
+# ---------------------------------------------------------------------------
+# RSS — publisher feeds, no key
+# ---------------------------------------------------------------------------
+class RssAdapter(SourceAdapter):
+    kind = AdapterKind.NEWS
+
+    async def poll(self) -> list[RawItem]:
+        feeds = self.params.get("feeds", [])
+        items: list[RawItem] = []
         try:
-            return datetime.fromisoformat(s).astimezone(timezone.utc)
-        except Exception:
-            return None
-
-    @staticmethod
-    def _num(s: str | None) -> float | None:
-        if s is None:
-            return None
-        m = re.search(r"-?\d+(?:\.\d+)?", str(s))
-        return float(m.group()) if m else None
-
-
-# --------------------------------------------------------------------------
-# FRED — official actuals + previous for macro series (no forecast)
-# --------------------------------------------------------------------------
-class FredAdapter(SourceAdapter):
-    kind = AdapterKind.CALENDAR
-
-    async def fetch_series(self, series_ids: list[str]) -> dict[str, tuple[float, float]]:
-        key = self.params.get("api_key") or ""
-        base = "https://api.stlouisfed.org/fred/series/observations"
-        out: dict[str, tuple[float, float]] = {}
-        try:
-            async with httpx.AsyncClient(timeout=20, headers=_HEADERS) as c:
-                for sid in series_ids:
-                    r = await c.get(base, params={"series_id": sid, "api_key": key, "file_type": "json", "limit": 2, "sort_order": "desc"})
-                    r.raise_for_status()
-                    obs = r.json().get("observations", [])
-                    vals = [float(o["value"]) for o in obs if o.get("value") not in (None, ".")]
-                    if len(vals) >= 2:
-                        out[sid] = (vals[0], vals[1])
+            async with httpx.AsyncClient(timeout=15, headers=_HEADERS) as c:
+                for f in feeds:
+                    try:
+                        r = await c.get(f["url"])
+                        items.extend(self._parse_feed(f.get("name", "rss"), r.text))
+                    except Exception:
+                        continue
             self.health = SourceHealth(ok=True, last_ok_at=_now())
         except Exception as e:  # noqa: BLE001
             self.health = SourceHealth(ok=False, last_error=str(e)[:200])
+        return items
+
+    def _parse_feed(self, feed: str, xml: str) -> list[RawItem]:
+        out: list[RawItem] = []
+        # Naive but dependency-free RSS/Atom parse: one <item>/<entry> per block.
+        for block in re.finditer(r"<(item|entry)>(.*?)</\1>", xml, re.S | re.I):
+            node = block.group(2)
+            title = re.search(r"<title>(?:<!\[CDATA\[(.*?)\]\]>)?(.*?)</title>", node, re.S | re.I)
+            link = re.search(r"<link[^>]*>(.*?)</link>", node, re.S | re.I)
+            link = re.search(r"<link[^>]*href=\"([^\"]+)\"", node, re.I) or link
+            if not title:
+                continue
+            t = title.group(1) or title.group(2) or ""
+            out.append(
+                RawItem(
+                    id=f"rss-{feed}-{len(out)}",
+                    source=self.id,
+                    external_id=f"{feed}-{len(out)}",
+                    url=(link.group(1).strip() if link else None),
+                    title=t.strip(),
+                    text=t.strip(),
+                    published_at=_now(),
+                    received_at=_now(),
+                    processed_at=_now(),
+                )
+            )
         return out
 
 
-# --------------------------------------------------------------------------
-# Finnhub — free news (personal use only)
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Finnhub — free news tier (personal use only; requires key)
+# ---------------------------------------------------------------------------
 class FinnhubAdapter(SourceAdapter):
     kind = AdapterKind.NEWS
 
@@ -132,36 +180,36 @@ class FinnhubAdapter(SourceAdapter):
                 r = await c.get("https://finnhub.io/api/v1/news", params={"category": "general", "token": key})
                 r.raise_for_status()
                 data = r.json()
-            items = [
-                RawItem(
-                    id="finnhub-" + str(a.get("id", i)),
-                    source=self.id,
-                    external_id=str(a.get("id", i)),
-                    url=a.get("url"),
-                    title=a.get("headline"),
-                    text=a.get("summary", ""),
-                    published_at=self._dt(a.get("datetime")),
-                    received_at=_now(),
-                    processed_at=_now(),
-                )
-                for i, a in enumerate(data[:100])
-            ]
+            items = self._parse(data)
             self.health = SourceHealth(ok=True, last_ok_at=_now())
             return items
         except Exception as e:  # noqa: BLE001
-            self.health = SourceHealth(ok=False, last_error=str(e)[:200])
+            self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
             return []
 
-    @staticmethod
-    def _dt(s):
-        if not s:
-            return _now()
-        return datetime.fromtimestamp(int(s), tz=timezone.utc)
+    def _parse(self, data: list[dict]) -> list[RawItem]:
+        out: list[RawItem] = []
+        for i, a in enumerate(data[:100]):
+            ext = str(a.get("id", i))
+            out.append(
+                RawItem(
+                    id=f"finnhub-{ext}",
+                    source=self.id,
+                    external_id=ext,
+                    url=a.get("url"),
+                    title=a.get("headline") or "",
+                    text=a.get("summary", "") or "",
+                    published_at=datetime.fromtimestamp(int(a["datetime"]), tz=timezone.utc) if a.get("datetime") else _now(),
+                    received_at=_now(),
+                    processed_at=_now(),
+                )
+            )
+        return out
 
 
-# --------------------------------------------------------------------------
-# Marketaux — free news tier
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Marketaux — free news tier (requires key)
+# ---------------------------------------------------------------------------
 class MarketauxAdapter(SourceAdapter):
     kind = AdapterKind.NEWS
 
@@ -174,135 +222,363 @@ class MarketauxAdapter(SourceAdapter):
                 r = await c.get("https://api.marketaux.com/v1/news/all", params={"api_token": key, "language": "en", "limit": 50})
                 r.raise_for_status()
                 data = r.json().get("data", [])
-            items = [
-                RawItem(
-                    id="marketaux-" + str(a.get("uuid", i)),
-                    source=self.id,
-                    external_id=str(a.get("uuid", i)),
-                    url=a.get("url"),
-                    title=a.get("title"),
-                    text=a.get("description", ""),
-                    published_at=self._dt(a.get("published_at")),
-                    received_at=_now(),
-                    processed_at=_now(),
-                )
-                for i, a in enumerate(data)
-            ]
+            items = self._parse(data)
             self.health = SourceHealth(ok=True, last_ok_at=_now())
             return items
         except Exception as e:  # noqa: BLE001
-            self.health = SourceHealth(ok=False, last_error=str(e)[:200])
+            self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
             return []
 
-    @staticmethod
-    def _dt(s):
-        if not s:
-            return _now()
-        return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(timezone.utc)
+    def _parse(self, data: list[dict]) -> list[RawItem]:
+        out: list[RawItem] = []
+        for i, a in enumerate(data):
+            uuid = str(a.get("uuid", i))
+            out.append(
+                RawItem(
+                    id=f"marketaux-{uuid}",
+                    source=self.id,
+                    external_id=uuid,
+                    url=a.get("url"),
+                    title=a.get("title") or "",
+                    text=a.get("description", "") or "",
+                    published_at=_to_dt(a.get("published_at")),
+                    received_at=_now(),
+                    processed_at=_now(),
+                )
+            )
+        return out
 
 
-# --------------------------------------------------------------------------
-# GDELT — free, noisy; require corroboration before scoring up
-# --------------------------------------------------------------------------
-class GdeltAdapter(SourceAdapter):
-    kind = AdapterKind.NEWS
+# ---------------------------------------------------------------------------
+# ForexFactory — free weekly JSON, forecast + previous only (display-only,
+# ToS-restricted; the engine keeps it disabled until the owner approves).
+# ---------------------------------------------------------------------------
+class ForexFactoryAdapter(SourceAdapter):
+    kind = AdapterKind.CALENDAR
 
-    async def poll(self) -> list[RawItem]:
+    async def fetch_events(self) -> list[EconomicEvent]:
+        url = self.params.get("url", "https://nfs.faireconomy.media/ff_calendar_thisweek.json")
         try:
-            url = "https://api.gdeltproject.org/api/v2/doc/doc?query=(tariff%20OR%20fed%20OR%20earnings)&mode=ArtList&format=json&maxrecords=50"
             async with httpx.AsyncClient(timeout=15, headers=_HEADERS) as c:
                 r = await c.get(url)
                 r.raise_for_status()
-                data = r.json().get("articles", [])
-            items = [
-                RawItem(
-                    id="gdelt-" + str(a.get("url", i)),
-                    source=self.id,
-                    external_id=str(a.get("url", i)),
-                    url=a.get("url"),
-                    title=a.get("title"),
-                    text=a.get("title", ""),
-                    published_at=self._dt(a.get("seendate")),
-                    received_at=_now(),
-                    processed_at=_now(),
-                )
-                for i, a in enumerate(data)
-            ]
+                data = r.json()
+            out = self._parse(data)
             self.health = SourceHealth(ok=True, last_ok_at=_now())
-            return items
+            return out
         except Exception as e:  # noqa: BLE001
-            self.health = SourceHealth(ok=False, last_error=str(e)[:200])
+            self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
             return []
 
+    def _parse(self, data: list[dict]) -> list[EconomicEvent]:
+        out: list[EconomicEvent] = []
+        for row in data:
+            ts = self._parse_date(row.get("date"))
+            if ts is None:
+                continue
+            sid = re.sub(r"\W+", "_", str(row.get("title", "unknown")).lower())[:40]
+            out.append(
+                EconomicEvent(
+                    id=f"ff-{sid}-{ts.strftime('%Y%m%d%H%M')}",
+                    series_id=sid,
+                    name=str(row.get("title", "unknown")),
+                    release_time=ts,
+                    tier={"High": EventTier.T1, "Medium": EventTier.T2, "Low": EventTier.T3}.get(row.get("impact"), EventTier.T3),
+                    forecast=_num(row.get("forecast")),
+                    previous=_num(row.get("previous")),
+                    actual=None,  # FF provides no actuals; FRED/BLS/BEA supply them
+                    source="forexfactory",
+                )
+            )
+        return out
+
     @staticmethod
-    def _dt(s):
+    def _parse_date(s: Any) -> Optional[datetime]:
         if not s:
-            return _now()
-        return datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
-
-
-# --------------------------------------------------------------------------
-# RSS — publisher feeds (no key)
-# --------------------------------------------------------------------------
-class RssAdapter(SourceAdapter):
-    kind = AdapterKind.NEWS
-
-    async def poll(self) -> list[RawItem]:
-        feeds = self.params.get("feeds", [])
-        items: list[RawItem] = []
+            return None
         try:
-            async with httpx.AsyncClient(timeout=15, headers=_HEADERS) as c:
-                for f in feeds:
+            return _to_dt(s)
+        except Exception:
+            return None
+
+
+# ---------------------------------------------------------------------------
+# FRED — official actuals for macro series (key required)
+# ---------------------------------------------------------------------------
+DEFAULT_FRED_SERIES = [
+    {"provider_id": "PCEPI", "id": "pce", "name": "PCE Price Index (YoY)"},
+]
+
+FRED_URL = "https://api.stlouisfed.org/fred/series/observations"
+
+
+class FredAdapter(SourceAdapter):
+    kind = AdapterKind.CALENDAR
+
+    async def fetch_events(self) -> list[EconomicEvent]:
+        key = self.params.get("api_key") or ""
+        if not key:
+            return []
+        series = self.params.get("series", DEFAULT_FRED_SERIES)
+        out: list[EconomicEvent] = []
+        try:
+            async with httpx.AsyncClient(timeout=20, headers=_HEADERS) as c:
+                for spec in series:
                     try:
-                        r = await c.get(f["url"])
-                        # very small RSS/Atom parse; rely on <title> and <link>
-                        items.extend(self._parse(f["name"], r.text))
+                        r = await c.get(
+                            FRED_URL,
+                            params={"series_id": spec["provider_id"], "api_key": key, "file_type": "json", "limit": 2, "sort_order": "desc"},
+                        )
+                        r.raise_for_status()
+                        ev = self._parse_one(r.json(), spec["id"], spec["name"])
+                        if ev:
+                            out.append(ev)
                     except Exception:
                         continue
             self.health = SourceHealth(ok=True, last_ok_at=_now())
         except Exception as e:  # noqa: BLE001
-            self.health = SourceHealth(ok=False, last_error=str(e)[:200])
-        return items
+            self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
+        return out
 
-    def _parse(self, feed: str, xml: str) -> list[RawItem]:
+    def _parse_one(self, json_obj: dict, internal_id: str, name: str) -> Optional[EconomicEvent]:
+        obs = [o for o in json_obj.get("observations", []) if o.get("value") not in (None, ".")]
+        if len(obs) < 1:
+            return None
+        actual = _num(obs[0]["value"])
+        previous = _num(obs[1]["value"]) if len(obs) > 1 else None
+        if actual is None:
+            return None
+        return EconomicEvent(
+            id=f"fred-{internal_id}",
+            series_id=internal_id,
+            name=name,
+            release_time=_to_dt(obs[0].get("date", _now())),
+            tier=EventTier.T1,
+            forecast=previous,  # no consensus available without FF; use prior as baseline
+            previous=previous,
+            actual=actual,
+            source="fred",
+        )
+
+
+# ---------------------------------------------------------------------------
+# BLS — CPI / NFP / unemployment / AHE actuals (key required)
+# ---------------------------------------------------------------------------
+DEFAULT_BLS_SERIES = [
+    {"provider_id": "CUUR0000SA0", "id": "cpi", "name": "CPI (MoM, SA)"},
+    {"provider_id": "PAYEMS", "id": "nfp", "name": "Non-Farm Payrolls"},
+    {"provider_id": "UNRATE", "id": "unemployment", "name": "Unemployment Rate"},
+    {"provider_id": "CES0500000003", "id": "ahe", "name": "Average Hourly Earnings (YoY)"},
+]
+
+BLS_URL = "https://api.bls.gov/publicAPI/v2/timeseries/data/"
+
+
+class BlsAdapter(SourceAdapter):
+    kind = AdapterKind.CALENDAR
+
+    async def fetch_events(self) -> list[EconomicEvent]:
+        key = self.params.get("api_key") or ""
+        if not key:
+            return []
+        series = self.params.get("series", DEFAULT_BLS_SERIES)
+        out: list[EconomicEvent] = []
+        body = {
+            "seriesid": [s["provider_id"] for s in series],
+            "startyear": str(datetime.now().year - 1),
+            "endyear": str(datetime.now().year),
+            "registrationkey": key,
+        }
+        meta = {s["provider_id"]: s for s in series}
+        try:
+            async with httpx.AsyncClient(timeout=25, headers=_HEADERS) as c:
+                r = await c.post(BLS_URL, json=body)
+                r.raise_for_status()
+                payload = r.json()
+            for sjson in payload.get("Results", {}).get("series", []):
+                spec = meta.get(sjson.get("seriesID"))
+                if not spec:
+                    continue
+                ev = self._parse_one(sjson, spec["id"], spec["name"])
+                if ev:
+                    out.append(ev)
+            self.health = SourceHealth(ok=True, last_ok_at=_now())
+        except Exception as e:  # noqa: BLE001
+            self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
+        return out
+
+    def _parse_one(self, series_json: dict, internal_id: str, name: str) -> Optional[EconomicEvent]:
+        vals = [d for d in series_json.get("data", []) if _num(d.get("value")) is not None]
+        if not vals:
+            return None
+        actual = _num(vals[0]["value"])
+        previous = _num(vals[1]["value"]) if len(vals) > 1 else None
+        if actual is None:
+            return None
+        return EconomicEvent(
+            id=f"bls-{internal_id}",
+            series_id=internal_id,
+            name=name,
+            release_time=_now(),
+            tier=EventTier.T1,
+            forecast=previous,
+            previous=previous,
+            actual=actual,
+            source="bls",
+        )
+
+
+# ---------------------------------------------------------------------------
+# BEA — GDP (key required). NIPA Table T10105, latest quarter.
+# ---------------------------------------------------------------------------
+DEFAULT_BEA_SERIES = [{"table": "T10105", "id": "gdp", "name": "GDP (QoQ, annualised)"}]
+BEA_URL = "https://apps.bea.gov/api/data/"
+
+
+class BeaAdapter(SourceAdapter):
+    kind = AdapterKind.CALENDAR
+
+    async def fetch_events(self) -> list[EconomicEvent]:
+        key = self.params.get("api_key") or ""
+        if not key:
+            return []
+        series = self.params.get("series", DEFAULT_BEA_SERIES)
+        out: list[EconomicEvent] = []
+        try:
+            async with httpx.AsyncClient(timeout=25, headers=_HEADERS) as c:
+                for spec in series:
+                    try:
+                        r = await c.get(
+                            BEA_URL,
+                            params={
+                                "UserID": key,
+                                "method": "GetData",
+                                "datasetname": "NIPA",
+                                "TableName": spec["table"],
+                                "Frequency": "Q",
+                                "Year": str(datetime.now().year),
+                                "ResultFormat": "JSON",
+                            },
+                        )
+                        r.raise_for_status()
+                        ev = self._parse_one(r.json(), spec["id"], spec["name"])
+                        if ev:
+                            out.append(ev)
+                    except Exception:
+                        continue
+            self.health = SourceHealth(ok=True, last_ok_at=_now())
+        except Exception as e:  # noqa: BLE001
+            self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
+        return out
+
+    def _parse_one(self, json_obj: dict, internal_id: str, name: str) -> Optional[EconomicEvent]:
+        data = (
+            json_obj.get("BEAAPI", {})
+            .get("Results", {})
+            .get("Data", [])
+        )
+        rows = [d for d in data if _num(d.get("DataValue")) is not None]
+        if not rows:
+            return None
+        latest = rows[0]
+        actual = _num(latest.get("DataValue"))
+        if actual is None:
+            return None
+        return EconomicEvent(
+            id=f"bea-{internal_id}",
+            series_id=internal_id,
+            name=f"{name} ({latest.get('TimePeriod', '')})",
+            release_time=_now(),
+            tier=EventTier.T1,
+            forecast=None,
+            previous=None,
+            actual=actual,
+            source="bea",
+        )
+
+
+# ---------------------------------------------------------------------------
+# CFTC — Commitments of Traders, positioning context (no key, weekly/lagged)
+# ---------------------------------------------------------------------------
+# Market-name substrings that identify our three instruments in the COT report.
+_COT_MARKETS = {
+    "NASDAQ-100": "NQ",
+    "S&P 500": "ES",
+    "E-MINI S&P": "ES",
+    "GOLD": "GC",
+}
+CFTC_FUTURES_OPTIONS_URL = "https://www.cftc.gov/dea/options/com_deacmesf.htm"
+
+
+class CftcAdapter(SourceAdapter):
+    kind = AdapterKind.NEWS  # emits context items that flow through scoring like news
+
+    async def poll(self) -> list[RawItem]:
+        url = self.params.get("url", CFTC_FUTURES_OPTIONS_URL)
+        try:
+            async with httpx.AsyncClient(timeout=20, headers=_HEADERS) as c:
+                r = await c.get(url)
+                r.raise_for_status()
+                items = self._parse_csv(r.text)
+            self.health = SourceHealth(ok=True, last_ok_at=_now())
+            return items
+        except Exception as e:  # noqa: BLE001
+            self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
+            return []
+
+    def _parse_csv(self, text: str) -> list[RawItem]:
+        """Parse the CFTC disaggregated futures+options report.
+
+        The file is pipe-delimited with a title row and a column-header row; we
+        locate the 'Managed Money' long/short columns by name, then for each
+        market row that matches one of our instruments emit a positioning summary
+        as a RawItem (context only).
+        """
         out: list[RawItem] = []
-        # naive extraction of <item> blocks
-        for m in re.finditer(r"<item>(.*?)</item>", xml, re.S):
-            block = m.group(1)
-            title = re.search(r"<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>", block, re.S)
-            link = re.search(r"<link>(.*?)</link>", block, re.S)
-            if title:
-                out.append(
-                    RawItem(
-                        id=f"rss-{feed}-{len(out)}",
-                        source=self.id,
-                        external_id=f"{feed}-{len(out)}",
-                        url=(link.group(1).strip() if link else None),
-                        title=title.group(1).strip(),
-                        text=title.group(1).strip(),
-                        published_at=_now(),
-                        received_at=_now(),
-                        processed_at=_now(),
-                    )
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        header_idx = next((i for i, ln in enumerate(lines) if "Managed Money" in ln), None)
+        if header_idx is None:
+            return out
+        cols = [c.strip() for c in lines[header_idx].split("|")]
+        idx = {c: i for i, c in enumerate(cols)}
+        long_i = idx.get("Managed Money Positions Long (Contracts)")
+        short_i = idx.get("Managed Money Positions Short (Contracts)")
+        if long_i is None or short_i is None:
+            return out
+
+        for ln in lines[header_idx + 1 :]:
+            parts = ln.split("|")
+            if len(parts) <= max(long_i, short_i):
+                continue
+            market = parts[0].strip().upper()
+            inst = next((v for k, v in _COT_MARKETS.items() if k in market), None)
+            if inst is None:
+                continue
+            long_n = _num(parts[long_i])
+            short_n = _num(parts[short_i])
+            if long_n is None or short_n is None:
+                continue
+            net = int(long_n - short_n)
+            word = "long" if net >= 0 else "short"
+            out.append(
+                RawItem(
+                    id=f"cftc-{inst}-{_hash(market, None)}",
+                    source=self.id,
+                    external_id=f"cftc-{inst}",
+                    url=None,
+                    title=f"CFTC COT: managed-money {word} {abs(net):,} contracts in {market.title()}",
+                    text=f"CFTC Commitments of Traders — managed-money positioning in {market.title()} is net {word} {abs(net):,} contracts (weekly, lagged; context only).",
+                    published_at=_now(),
+                    received_at=_now(),
+                    processed_at=_now(),
                 )
+            )
         return out
 
 
-# --------------------------------------------------------------------------
-# CFTC Commitments of Traders — weekly positioning, context only
-# --------------------------------------------------------------------------
-class CftcAdapter(SourceAdapter):
-    kind = AdapterKind.NEWS
-
-    async def poll(self) -> list[RawItem]:
-        # Public CSV; kept as a single context item. Real parsing is left to the
-        # owner's data pipeline; we return a placeholder so the source stays live.
-        return []
-
-
-# --------------------------------------------------------------------------
-# SEC EDGAR — company filings (no key, set User-Agent)
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# SEC EDGAR — company filings (no key). Stubbed for M1.
+# ---------------------------------------------------------------------------
 class SecAdapter(SourceAdapter):
     kind = AdapterKind.NEWS
 
@@ -310,10 +586,12 @@ class SecAdapter(SourceAdapter):
         return []
 
 
-# Registry of live adapter classes by source type
+# Registry of live adapter classes by source id (used by Engine.run_live).
 LIVE_ADAPTERS = {
     "forexfactory": ForexFactoryAdapter,
     "fred": FredAdapter,
+    "bls": BlsAdapter,
+    "bea": BeaAdapter,
     "finnhub": FinnhubAdapter,
     "marketaux": MarketauxAdapter,
     "gdelt": GdeltAdapter,

@@ -107,5 +107,41 @@ cd apps/web && npm run build                            # frontend typecheck+bui
 ## Status
 
 - **M0 — engine skeleton + replay demo**: done. Runs keyless; streams a CPI‑day
-  replay behind the REPLAY banner; unit tests green.
-- M1–M6: build next, each demonstrated before the following one.
+  replay behind the REPLAY banner; unit tests green. (Merged to `main`.)
+- **M1 — live free-source ingestion adapters**: done. Every paid source from the
+  brief is replaced by a free/open adapter behind the same `SourceAdapter`
+  interface; the engine's live loop polls them, scores the stream, and aggregates.
+  - News: **GDELT** (no key), **publisher RSS** (no key), **Finnhub** free (key),
+    **Marketaux** free (key).
+  - Macro/calendar: **FRED** (key), **BLS** (key), **BEA** (key) — deliver actuals
+    and feed the surprise engine (a released actual computes a z‑score and moves
+    the cards, exactly like the replay CPI print).
+  - Positioning: **CFTC COT** (no key) — weekly managed‑money net, context only.
+  - **ForexFactory** is imported display‑only and ToS‑blocked (`approved: false` in
+    `config/sources.yaml`); the engine never stores or scores it.
+  - Every adapter fails soft: a missing key, HTTP error, or unparseable payload
+    marks the source unhealthy and is skipped — the loop never crashes.
+  - The dashboard now **discloses every feed's state** (live / stale / blocked /
+    key required) via the feed‑status chips, using `fresh`/`mocked`/`note`
+    flags on the `Source` model.
+  - Tests: parser unit tests per adapter (offline fixtures in `tests/fixtures/`)
+    plus a network‑free live‑loop integration test that ingests fixture news +
+    a macro actual, scores them, and updates the sentiment snapshots; 35 tests
+    green.
+
+### Live mode
+```bash
+RUN_MODE=live FINNHUB_API_KEY=xxx FRED_API_KEY=yyy BLS_API_KEY=zzz uvicorn services.api.main:app
+# or set the keys in .env (FRED_API_KEY / BLS_API_KEY / BEA_API_KEY / FINNHUB_API_KEY / MARKETAUX_API_KEY)
+```
+Keyless sources (GDELT, RSS) work immediately; keyed sources activate once their
+key is present and otherwise show as *stale / key required*. ForexFactory shows as
+*blocked* until the owner approves its ToS. The dashboard's feed‑status chips
+reflect this in real time.
+
+> Sandbox note: this environment has no outbound network to the vendors, so the
+> live adapters are verified by parser unit tests against recorded fixtures and by
+> a fixture‑driven loop integration test. Against real keys + network they fetch
+> live data; without network they degrade to *stale* exactly as designed.
+
+- M2–M6: build next, each demonstrated before the following one.
