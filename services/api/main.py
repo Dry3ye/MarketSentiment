@@ -17,8 +17,9 @@ for p in (ROOT, ROOT / "packages" / "contracts" / "python"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from mse_common.enums import Instrument, RunMode
 from mse_common.schemas import HealthReport
@@ -84,12 +85,46 @@ async def _run(engine: Engine) -> None:
 
 
 app = FastAPI(title="Market Sentiment Engine", version="0.1.0", lifespan=lifespan)
+
+# CORS: locked to the local private screen by default. Override ALLOWED_ORIGINS
+# (comma-separated) only behind a reverse proxy on a trusted network, and add
+# auth + HTTPS before any public exposure (see README "Security").
+ALLOWED_ORIGINS = [
+    o.strip()
+    for o in os.environ.get(
+        "ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+    ).split(",")
+    if o.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # localhost private screen; tighten before any remote access
+    allow_origins=ALLOWED_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
+    allow_credentials=True,
 )
+
+# Optional API auth. Off by default for the local private screen; set API_TOKEN to
+# require `Authorization: Bearer <token>` on every /api/* call except /health.
+API_TOKEN = os.environ.get("API_TOKEN") or None
+
+
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    if (
+        API_TOKEN
+        and request.url.path.startswith("/api")
+        and request.url.path != "/api/v1/health"
+    ):
+        auth = request.headers.get("Authorization", "")
+        if auth != f"Bearer {API_TOKEN}":
+            return JSONResponse(status_code=401, content={"detail": "unauthorized"})
+    resp = await call_next(request)
+    # baseline hardening headers
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    return resp
 app.state.engine = engine
 
 

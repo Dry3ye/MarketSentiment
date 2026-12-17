@@ -71,6 +71,11 @@ def create_api(engine) -> APIRouter:
     def accuracy():
         return compute_accuracy(store.outcomes)
 
+    @router.get("/positioning")
+    def positioning():
+        # CFTC managed-money net positioning, surfaced as CONTEXT ONLY (brief §4).
+        return [p.model_dump(mode="json") for p in store.positioning_list()]
+
     @router.get("/health")
     def health():
         from mse_common.schemas import HealthReport

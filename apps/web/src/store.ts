@@ -1,8 +1,10 @@
 import { create } from "zustand";
 import type {
+  AccuracyResponse,
   EconomicEvent,
   ExpectedMoveUpdate,
   HealthResponse,
+  PositioningResponse,
   Snapshot,
   SnapshotData,
   SourceState,
@@ -26,6 +28,8 @@ interface AppState {
   instruments: Record<string, InstrumentState>;
   stories: Story[];
   events: EconomicEvent[];
+  positioning: PositioningResponse[];
+  accuracy: AccuracyResponse | null;
   setConnected: (c: boolean) => void;
   applySnapshotData: (s: SnapshotData) => void;
   upsertStoryWS: (s: StoryWS) => void;
@@ -33,6 +37,8 @@ interface AppState {
   upsertSentiment: (s: Snapshot) => void;
   upsertExpected: (e: ExpectedMoveUpdate) => void;
   setREST: (health: HealthResponse, instruments: Record<string, InstrumentState>) => void;
+  setPositioning: (p: PositioningResponse[]) => void;
+  setAccuracy: (a: AccuracyResponse | null) => void;
 }
 
 const emptyInst = (): InstrumentState => ({ snapshots: [] });
@@ -59,6 +65,8 @@ export const useStore = create<AppState>((set) => ({
   instruments: { NQ: emptyInst(), ES: emptyInst(), GC: emptyInst() },
   stories: [],
   events: [],
+  positioning: [],
+  accuracy: null,
   setConnected: (connected) => set({ connected }),
   applySnapshotData: (sd) =>
     set((state) => {
@@ -119,4 +127,6 @@ export const useStore = create<AppState>((set) => ({
       sources: health.sources,
       instruments: { ...state.instruments, ...instruments },
     })),
+  setPositioning: (positioning) => set({ positioning }),
+  setAccuracy: (accuracy) => set({ accuracy }),
 }));

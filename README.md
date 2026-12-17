@@ -87,6 +87,7 @@ WebSocket contract (`{channel, seq, data}`): `snapshot`, `story.raw`,
 - `GET /api/v1/stories` — recent headlines with sentiment
 - `GET /api/v1/events` — economic calendar with surprise (z) once actuals print
 - `GET /api/v1/accuracy` — honest hit‑rate / bucket stats (no invented wins)
+- `GET /api/v1/positioning` — CFTC managed‑money net positioning (context only)
 - `WS  /ws` — live pushes (snapshot on connect, then deltas)
 
 ## Testing
@@ -101,6 +102,13 @@ cd apps/web && npm run build                            # frontend typecheck+bui
 - Secrets live in `.env` only (never committed; never shipped to the browser).
 - Bind localhost by default; before any remote access add auth + HTTPS and
   tighten CORS (currently `allow_origins=["*"]` for the local private screen).
+
+**CORS hardening (M6):** the default is now locked to the local private screen
+(`ALLOWED_ORIGINS` defaults to `http://localhost:5173,http://127.0.0.1:5173`) and
+is **never** `allow_origins=["*"]`. Set `API_TOKEN` to require
+`Authorization: Bearer <token>` on every `/api/*` call (health stays public).
+Baseline headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`Referrer-Policy: no-referrer`) are added to every response.
 - A tested market calendar drives session/holiday/DST logic — no hard‑coded
   time offsets.
 
@@ -186,4 +194,44 @@ reflect this in real time.
     / 15m return / snapshots, no-duplicate-across-polls, and source disclosure.
     **70 tests green** total.
 
-- M2–M6: build next, each demonstrated before the following one.
+- **M4 — expected‑move from realized vol + CFTC positioning context**: done.
+  - Expected move is now computed **without any volatility feed**: when no
+    implied‑vol source is available the engine falls back to an **annualized
+    realized volatility** derived from the 1m price bars
+    (`Store.realized_vol_pct`, `√(periods/yr)` scaling), so every card still shows
+    a live expected‑move band in keyless mode.
+  - CFTC COT positioning is parsed into a structured `Positioning` record
+    (`parse_cftc_positioning`) and surfaced as **context only** — the specs'
+    managed‑money net lean (long/short/flat + net contracts), never treated as a
+    directional forecast. Exposed via `GET /api/v1/positioning` and a
+    "CFTC positioning (context only)" panel on the dashboard.
+  - Tests: positioning parser (gold/NQ/ES mapping, sign, non‑COT rejection) +
+    store wiring; **88 tests green** total.
+
+- **M5 — positioning + macro surprise + regime integration**: done.
+  - CFTC positioning overlay is wired into the live loop (`Engine.on_news_item`
+    routes `cftc` items to `set_positioning` and skips the news/scoring path).
+  - Macro surprises already move the cards (M1); M5 keeps that path and adds a
+    forward‑looking **decision record** per (instrument, horizon) in live mode,
+    throttled to one per `DECISION_INTERVAL_MIN` (default 15), so accuracy can be
+    measured honestly as signals age.
+  - Regime classification hook is in place (`classify_regime`, `Store.regime`
+    override) and the dashboard shows the active regime.
+
+- **M6 — accuracy & outcome tracking + honest dashboard + security**: done.
+  - Outcomes resolve when their window closes: live via `Engine._resolve_outcomes`
+    (realised 15m/1h/session moves from `Store.price_at`), replay via the
+    post‑hoc backtest in `finalize_outcomes`. Pending outcomes with no price are
+    **left pending, never faked**.
+  - `compute_accuracy` reports hit‑rate, avg |move|, and by‑score‑band stats **or
+    an explicit "no outcomes yet" note** — it never invents a win‑rate.
+  - The dashboard's Accuracy panel now renders live sample size, hit‑rate,
+    avg |move| 15m, and a calibration table; the honesty default ("no outcomes
+    yet") is shown until data exists.
+  - **Security hardening**: CORS is locked to localhost (no `allow_origins=["*"]`),
+    an opt‑in `API_TOKEN` gates `/api/*`, and baseline hardening headers are set
+    on every response. Verified by new offline security tests.
+  - Tests: outcome resolution (closed/pending), accuracy honesty, live decision
+    capture, CORS lockdown, and API‑token gating; **88 tests green** total.
+
+- All milestones M0–M6 are complete and merged to `main`.
