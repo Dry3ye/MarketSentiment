@@ -31,6 +31,7 @@ import httpx
 from mse_common.enums import EventTier
 from mse_common.schemas import EconomicEvent, RawItem, SourceHealth
 from .base import AdapterKind, SourceAdapter, SourceMeta
+from .replay import BarRecord
 
 _HEADERS = {
     "User-Agent": "MarketSentimentEngine/0.1 (private research; not redistributed)",
@@ -586,6 +587,99 @@ class SecAdapter(SourceAdapter):
         return []
 
 
+# ---------------------------------------------------------------------------
+# Yahoo Finance prices — free, no key; live 1m bars for the tracked futures
+# ---------------------------------------------------------------------------
+class YahooPricesAdapter(SourceAdapter):
+    """Live price ticks from Yahoo Finance (free, no key).
+
+    Pulls 1m bars for the configured futures symbols (NQ=F, ES=F, GC=F by
+    default) and normalises them to ``BarRecord``. This is the M3 live price
+    feed: it replaces the replay/static price source so the engine can compute
+    the intraday move vs session open and the 15m return used by the
+    price-check on the sentiment cards.
+
+    Fails soft: any network/parse error marks the source unhealthy and returns
+    no bars rather than crashing the loop. Parsing is kept in ``_parse_chart``
+    so it is unit-testable from a recorded payload.
+    """
+
+    kind = AdapterKind.PRICES
+
+    def __init__(self, meta: SourceMeta, params: dict) -> None:
+        super().__init__(meta, params)
+        syms = params.get("symbols") or {"NQ": "NQ=F", "ES": "ES=F", "GC": "GC=F"}
+        self._symbols = list(syms.values()) if isinstance(syms, dict) else list(syms)
+        self._interval = params.get("interval", "1m")
+        self._range = params.get("range", "1d")
+        self._max_bars = int(params.get("max_bars", 400))
+        self._base_url = params.get(
+            "base_url", "https://query1.finance.yahoo.com/v8/finance/chart"
+        )
+
+    def _parse_chart(self, symbol: str, data: dict) -> list[BarRecord]:
+        result = (data or {}).get("chart", {}).get("result")
+        if not result:
+            return []
+        node = result[0]
+        timestamps = node.get("timestamp") or []
+        quote = (node.get("indicators", {}).get("quote") or [{}])[0]
+        opens = quote.get("open") or []
+        highs = quote.get("high") or []
+        lows = quote.get("low") or []
+        closes = quote.get("close") or []
+        vols = quote.get("volume") or []
+        bars: list[BarRecord] = []
+        for i, t in enumerate(timestamps):
+            if t is None:
+                continue
+            o, h, l, c = opens[i], highs[i], lows[i], closes[i]
+            if o is None or h is None or l is None or c is None:
+                continue  # pre-market gaps / missing bars
+            bars.append(
+                BarRecord(
+                    ts=datetime.fromtimestamp(t, tz=timezone.utc),
+                    symbol=symbol,
+                    timeframe=self._interval,
+                    open=float(o),
+                    high=float(h),
+                    low=float(l),
+                    close=float(c),
+                    volume=float(vols[i] or 0.0),
+                )
+            )
+        return bars
+
+    async def poll_bars(self) -> list[BarRecord]:
+        out: list[BarRecord] = []
+        try:
+            async with httpx.AsyncClient(timeout=15.0, headers=_HEADERS) as client:
+                for sym in self._symbols:
+                    try:
+                        r = await client.get(
+                            f"{self._base_url}/{sym}",
+                            params={"interval": self._interval, "range": self._range},
+                        )
+                        r.raise_for_status()
+                        out.extend(self._parse_chart(sym, r.json()))
+                    except Exception as exc:  # noqa: BLE001
+                        self.health = SourceHealth(
+                            ok=False,
+                            last_error=f"{sym}: {exc}"[:200],
+                            consecutive_failures=self.health.consecutive_failures + 1,
+                        )
+            if out:
+                self.health = SourceHealth(ok=True, last_ok_at=_now())
+        except Exception as exc:  # noqa: BLE001
+            self.health = SourceHealth(
+                ok=False, last_error=str(exc)[:200],
+                consecutive_failures=self.health.consecutive_failures + 1,
+            )
+        if self._max_bars:
+            out = out[-self._max_bars:]
+        return out
+
+
 # Registry of live adapter classes by source id (used by Engine.run_live).
 LIVE_ADAPTERS = {
     "forexfactory": ForexFactoryAdapter,
@@ -598,4 +692,5 @@ LIVE_ADAPTERS = {
     "rss": RssAdapter,
     "cftc": CftcAdapter,
     "sec": SecAdapter,
+    "yahoo": YahooPricesAdapter,
 }

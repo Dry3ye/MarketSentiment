@@ -104,10 +104,20 @@ class Store:
     # ---- bars / prices ----
     def add_bar(self, bar: Bar) -> None:
         inst = symbol_to_instrument(bar.symbol)
-        self.bars.setdefault(bar.symbol, []).append(bar)
+        lst = self.bars.setdefault(bar.symbol, [])
+        if lst:
+            last = lst[-1]
+            if bar.ts < last.ts:
+                return  # stale/duplicate (e.g. a re-sent day of history) -> ignore
+            if bar.ts == last.ts:
+                lst[-1] = bar  # same timestamp: refresh the in-progress bar
+            else:
+                lst.append(bar)
+        else:
+            lst.append(bar)
         # keep last 2000 bars per symbol
-        if len(self.bars[bar.symbol]) > 2000:
-            self.bars[bar.symbol] = self.bars[bar.symbol][-2000:]
+        if len(lst) > 2000:
+            self.bars[bar.symbol] = lst[-2000:]
         if inst:
             self.last_price[inst] = bar.close
             self.last_price_ts[inst] = bar.ts

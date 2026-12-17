@@ -103,3 +103,14 @@ sources:
       feeds:
         - {name: "Reuters Markets", url: "https://www.reuters.com/markets/feed"}
         - {name: "CNBC Finance", url: "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01"}
+
+  - id: yahoo
+    type: prices
+    enabled: true            # M3 live tick price feed (free, no key)
+    weight: 1.0
+    licence: {store: true, display: true, ai_processing: false}
+    requires_key: false
+    params:
+      symbols: {NQ: "NQ=F", ES: "ES=F", GC: "GC=F"}
+      interval: 1m
+      range: 1d

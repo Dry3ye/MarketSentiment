@@ -371,19 +371,30 @@ class Engine:
     # ------------------------------------------------------------------
     # Bars / prices
     # ------------------------------------------------------------------
-    async def on_bar(self, rec: BarRecord) -> None:
+    async def _ingest_bar(self, rec: BarRecord) -> None:
+        """Normalise one price bar and push it into the store + WS stream."""
         bar = Bar(
             symbol=rec.symbol, ts=rec.ts, timeframe=rec.timeframe,
             open=rec.open, high=rec.high, low=rec.low, close=rec.close, volume=rec.volume,
         )
         inst = self._inst_for(rec.symbol)
-        if inst:
-            if inst not in self._open:
-                self._open[inst] = rec.close
-                self._open_ts[inst] = rec.ts
+        if inst and inst not in self._open:
+            # first bar we see for this instrument seeds the session open
+            self._open[inst] = rec.close
+            self._open_ts[inst] = rec.ts
         self.store.add_bar(bar)
         await self.hub.publish("bar", bar.model_dump(mode="json"))
+
+    async def on_bar(self, rec: BarRecord) -> None:
+        await self._ingest_bar(rec)
         await self.recompute()
+
+    async def _ingest_bars(self, bars: list[BarRecord]) -> None:
+        """Batch ingest (used by live price feeds); recomputes once at the end."""
+        for bar in bars:
+            await self._ingest_bar(bar)
+        if bars:
+            await self.recompute()
 
     # ------------------------------------------------------------------
     # Events / surprise engine
@@ -613,6 +624,8 @@ class Engine:
                 if ad.kind == AdapterKind.CALENDAR and hasattr(ad, "fetch_events"):
                     for ev in await ad.fetch_events():
                         await self.on_event(ev)
+                elif ad.kind == AdapterKind.PRICES and hasattr(ad, "poll_bars"):
+                    await self._ingest_bars(await ad.poll_bars())
                 elif hasattr(ad, "poll"):
                     for item in await ad.poll():
                         await self.on_news_item(item)
