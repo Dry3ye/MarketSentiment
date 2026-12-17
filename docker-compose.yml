@@ -1,0 +1,33 @@
+# Market Sentiment Engine — local stack (free / open-source only).
+# One command to start everything:  docker compose up --build
+#
+#   * api  : FastAPI engine (replay by default — no keys needed)
+#   * web  : React dashboard (nginx) on http://localhost:8080
+#
+# Copy .env.example to .env and fill keys only when switching RUN_MODE=live.
+# Replay mode runs with all keys blank.
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file: .env
+    environment:
+      RUN_MODE: ${RUN_MODE:-replay}
+      REPLAY_SPEED: ${REPLAY_SPEED:-120}
+      REPLAY_FILE: ${REPLAY_FILE:-data/replay/session_1.jsonl}
+      PYTHONPATH: /app/packages/contracts/python
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+    restart: unless-stopped

@@ -1,0 +1,108 @@
+# Economic calendar series configuration (brief §10).
+# instrument_lean = signed base direction for a +1 sigma surprise on that series.
+# higher_means declares what a higher-than-expected print implies.
+
+series:
+  - id: cpi
+    name: CPI (MoM, SA)
+    unit: "%"
+    higher_means: hotter_inflation
+    source: bls
+    typical_surprise: 0.1
+    instrument_lean: {NQ: -0.5, ES: -0.5, GC: -0.3}
+  - id: ppi
+    name: PPI (MoM, SA)
+    unit: "%"
+    higher_means: hotter_inflation
+    source: bls
+    instrument_lean: {NQ: -0.4, ES: -0.4, GC: -0.2}
+  - id: pce
+    name: PCE Price Index (YoY)
+    unit: "%"
+    higher_means: hotter_inflation
+    source: fred
+    instrument_lean: {NQ: -0.45, ES: -0.45, GC: -0.25}
+  - id: nfp
+    name: Non-Farm Payrolls
+    unit: "K"
+    higher_means: stronger_economy
+    source: bls
+    instrument_lean: {NQ: -0.35, ES: -0.35, GC: 0.2}
+  - id: unemployment
+    name: Unemployment Rate
+    unit: "%"
+    higher_means: weaker_economy
+    source: bls
+    instrument_lean: {NQ: 0.3, ES: 0.3, GC: -0.15}
+  - id: ahe
+    name: Average Hourly Earnings (YoY)
+    unit: "%"
+    higher_means: hotter_inflation
+    source: bls
+    instrument_lean: {NQ: -0.3, ES: -0.3, GC: -0.15}
+  - id: jobless_claims
+    name: Initial Jobless Claims
+    unit: "K"
+    higher_means: weaker_economy
+    source: bls
+    instrument_lean: {NQ: 0.2, ES: 0.2, GC: -0.1}
+  - id: jolts
+    name: JOLTS Job Openings
+    unit: "M"
+    higher_means: stronger_economy
+    source: bls
+    instrument_lean: {NQ: -0.2, ES: -0.2, GC: 0.1}
+  - id: adp
+    name: ADP Employment Change
+    unit: "K"
+    higher_means: stronger_economy
+    source: adp
+    instrument_lean: {NQ: -0.2, ES: -0.2, GC: 0.1}
+  - id: gdp
+    name: GDP (QoQ, annualised)
+    unit: "%"
+    higher_means: stronger_economy
+    source: bea
+    instrument_lean: {NQ: 0.3, ES: 0.3, GC: -0.1}
+  - id: retail_sales
+    name: Retail Sales (MoM)
+    unit: "%"
+    higher_means: stronger_economy
+    source: census
+    instrument_lean: {NQ: 0.25, ES: 0.25, GC: -0.05}
+  - id: ism_manufacturing
+    name: ISM Manufacturing PMI
+    unit: "index"
+    higher_means: stronger_economy
+    source: ism
+    instrument_lean: {NQ: 0.2, ES: 0.2, GC: -0.05}
+  - id: ism_services
+    name: ISM Services PMI
+    unit: "index"
+    higher_means: stronger_economy
+    source: ism
+    instrument_lean: {NQ: 0.2, ES: 0.2, GC: -0.05}
+  - id: mich_sentiment
+    name: University of Michigan Sentiment
+    unit: "index"
+    higher_means: stronger_economy
+    source: michigan
+    instrument_lean: {NQ: 0.15, ES: 0.15, GC: -0.05}
+  - id: mich_inflation
+    name: UoM 5-10y Inflation Expectations
+    unit: "%"
+    higher_means: hotter_inflation
+    source: michigan
+    instrument_lean: {NQ: -0.2, ES: -0.2, GC: -0.1}
+  - id: fomc
+    name: FOMC Rate Decision
+    unit: "bps"
+    higher_means: ambiguous
+    source: federal_reserve
+    instrument_lean: {NQ: 0.0, ES: 0.0, GC: 0.0}
+  - id: fed_speaker
+    name: Fed Speaker
+    unit: "text"
+    higher_means: ambiguous
+    source: federal_reserve
+    instrument_lean: {NQ: 0.0, ES: 0.0, GC: 0.0}
