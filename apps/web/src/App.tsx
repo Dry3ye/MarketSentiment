@@ -9,6 +9,7 @@ import { InstrumentCard } from "./components/InstrumentCard";
 import { StoryStream } from "./components/StoryStream";
 import { EventsPanel } from "./components/EventsPanel";
 import { AccuracyPanel } from "./components/AccuracyPanel";
+import { PositioningPanel } from "./components/PositioningPanel";
 
 const SYMBOLS = ["NQ", "ES", "GC"];
 
@@ -59,6 +60,15 @@ export default function App() {
           })
         );
         events.items.forEach((e) => upsertEvent(e));
+        // positioning + accuracy change slowly; refresh them each tick
+        try {
+          const [pos, acc] = await Promise.all([api.positioning(), api.accuracy()]);
+          if (!alive) return;
+          useStore.getState().setPositioning(pos);
+          useStore.getState().setAccuracy(acc);
+        } catch {
+          /* backend endpoints not ready */
+        }
       } catch {
         /* backend not ready yet */
       }
@@ -83,6 +93,7 @@ export default function App() {
               <InstrumentCard key={s} symbol={s} />
             ))}
           </div>
+          <PositioningPanel />
           <div className="bg-slate-900 border border-slate-800 rounded-lg p-3">
             <EventsPanel />
           </div>

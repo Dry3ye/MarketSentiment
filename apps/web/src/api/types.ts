@@ -123,6 +123,16 @@ export interface AccuracyResponse {
   [k: string]: unknown;
 }
 
+export interface PositioningResponse {
+  instrument: Instrument;
+  net_contracts: number;
+  lean: "long" | "short" | "flat" | string;
+  net_pct?: number | null;
+  as_of?: string;
+  source?: string;
+  note?: string;
+}
+
 // ---- WebSocket protocol (services/api/ws.py: {channel, seq, data}) ----------
 // Channels: snapshot (full state on connect) | story.raw | story.scored |
 // bar | event.update | sentiment.update | expected-move

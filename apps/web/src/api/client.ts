@@ -2,6 +2,7 @@ import type {
   AccuracyResponse,
   EconomicEvent,
   HealthResponse,
+  PositioningResponse,
   SentimentResponse,
   Story,
 } from "./types";
@@ -18,4 +19,5 @@ export const api = {
   stories: () => getJSON<{ count: number; items: Story[] }>("/api/v1/stories"),
   events: () => getJSON<{ count: number; items: EconomicEvent[] }>("/api/v1/events"),
   accuracy: () => getJSON<AccuracyResponse>("/api/v1/accuracy"),
+  positioning: () => getJSON<PositioningResponse[]>("/api/v1/positioning"),
 };

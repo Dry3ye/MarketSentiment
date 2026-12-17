@@ -577,6 +577,41 @@ class CftcAdapter(SourceAdapter):
         return out
 
 
+_POSITIONING_RE = re.compile(
+    r"managed-money (long|short) ([\d,]+) contracts in (.+?)\.?\s*$",
+    re.IGNORECASE,
+)
+
+
+def parse_cftc_positioning(raw: RawItem) -> "Positioning | None":
+    """Extract a structured Positioning record from a CFTC RawItem (M4b).
+
+    Reuses the same market->instrument map as the adapter. Returns None when the
+    item is not a recognisable CFTC positioning line. Positioning is CONTEXT ONLY
+    and must never be treated as a directional forecast.
+    """
+    from mse_common.enums import Instrument
+    from mse_common.schemas import Positioning
+
+    m = _POSITIONING_RE.search(raw.title or raw.text or "")
+    if not m:
+        return None
+    word, num, market = m.group(1), m.group(2), m.group(3)
+    inst = next((v for k, v in _COT_MARKETS.items() if k in market.upper()), None)
+    if inst is None:
+        return None
+    net = int(num.replace(",", ""))
+    if word.lower() == "short":
+        net = -net
+    return Positioning(
+        instrument=Instrument(inst),
+        net_contracts=net,
+        lean=word.lower(),
+        as_of=raw.published_at or _now(),
+        source="cftc",
+    )
+
+
 # ---------------------------------------------------------------------------
 # SEC EDGAR — company filings (no key). Stubbed for M1.
 # ---------------------------------------------------------------------------

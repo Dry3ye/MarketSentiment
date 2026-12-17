@@ -104,6 +104,11 @@ class Engine:
         self.clock: Clock = clock or Clock()
         self._open: dict[Instrument, float] = {}
         self._open_ts: dict[Instrument, datetime] = {}
+        # accuracy / outcome tracking (M5): record a "decision" at most every
+        # DECISION_INTERVAL_MIN per (instrument, horizon), then resolve its
+        # realised move once the window has elapsed.
+        self._decision_interval_min = float(os.environ.get("DECISION_INTERVAL_MIN", "15"))
+        self._last_decision_at: dict[tuple[Instrument, Horizon], datetime] = {}
         self._dup_hash_to_story: dict[str, str] = {}
         self._cluster_to_story: dict[str, str] = {}
         self._surprise_history: dict[str, list[float]] = {}
@@ -512,6 +517,8 @@ class Engine:
         now = self.clock.now()
         weights = self.build_weights()
         recent_returns = {i: self.store.recent_return(i) for i in INSTRUMENTS}
+        # resolve any pending outcomes whose window has elapsed (M5)
+        self._resolve_outcomes(now)
         # regime: use override if set, else classify from a light heuristic
         regime, conf = classify_regime(self._regime_inputs(), self.store.regime_override)
         self.store.set_regime(regime, conf)
@@ -530,24 +537,89 @@ class Engine:
                 self.store.set_snapshot(snap)
                 await self.hub.publish("sentiment.update", snap.model_dump(mode="json"))
 
+        # record forward-looking decisions so accuracy can be measured honestly (M5)
+        self._capture_decisions(now, snaps)
+
         # expected moves
         for inst in INSTRUMENTS:
             price = self.store.price(inst)
             if price is None:
                 continue
             iv = self.store.iv.get(inst, {})
+            realised = iv.get("realised")
+            if realised is None:
+                # Live fallback: derive realized vol from the M3 price bars so the
+                # expected-move band is populated even without a VIX/GVZ feed (M4).
+                realised = self.store.realized_vol_pct(inst)
             open_px = self._open.get(inst, price)
             elapsed = 0.0
             if inst in self._open_ts:
                 elapsed = max(0.0, (now - self._open_ts[inst]).total_seconds() / 60.0)
             vi = VolInputs(
-                price=price, implied_vol_pct=iv.get("iv"), realised_vol_pct=iv.get("realised"),
+                price=price, implied_vol_pct=iv.get("iv"), realised_vol_pct=realised,
                 prior_close=open_px, minutes_elapsed=elapsed, iv_stale=iv.get("stale", False),
             )
             for h in (Horizon.SESSION, Horizon.INTRADAY):
                 em = compute_expected_move(inst, vi, h, source_label="implied_vol")
                 self.store.set_expected(em)
                 await self.hub.publish("expected-move", em.model_dump(mode="json"))
+
+    # ------------------------------------------------------------------
+    # Accuracy / outcome tracking (M5) — honest, forward-looking
+    # ------------------------------------------------------------------
+    def _capture_decisions(self, now: datetime, snaps: dict) -> None:
+        """Record a 'decision' per (instrument, horizon) when a real directional
+        read exists, throttled to one per DECISION_INTERVAL_MIN.
+
+        Only runs in live mode; replay records outcomes post-hoc via
+        finalize_outcomes so the two never double count.
+        """
+        if self.run_mode != RunMode.LIVE:
+            return
+        for (inst, h), snap in snaps.items():
+            if snap is None or snap.score is None:
+                continue
+            if abs(snap.score) < 20:  # no meaningful directional read yet
+                continue
+            key = (inst, h)
+            last = self._last_decision_at.get(key)
+            if last is not None and (now - last).total_seconds() < self._decision_interval_min * 60:
+                continue
+            self._last_decision_at[key] = now
+            self.store.record_outcome(
+                Outcome(
+                    ref_type="snapshot",
+                    ref_id=f"snap-{inst.value}-{h.value}-{now.isoformat()}",
+                    instrument=inst,
+                    horizon=h,
+                    score=round(snap.score, 1),
+                    recorded_at=now,
+                )
+            )
+
+    def _resolve_outcomes(self, now: datetime) -> None:
+        """Fill in realised returns (and hit) for outcomes whose window elapsed.
+
+        Uses the same price_at() look-back as finalize_outcomes so live and replay
+        agree. Outcomes with no price at the window are left pending, never faked.
+        """
+        for o in self.store.outcomes:
+            if o.hit is not None:
+                continue
+            t0 = o.recorded_at
+            if (now - t0).total_seconds() < 15 * 60:
+                continue
+            p0 = self.store.price_at(o.instrument, t0)
+            if p0 in (None, 0):
+                continue
+            p15 = self.store.price_at(o.instrument, t0 + timedelta(minutes=15))
+            p1h = self.store.price_at(o.instrument, t0 + timedelta(minutes=60))
+            pses = self.store.price_at(o.instrument, t0 + timedelta(hours=8))
+            o.ret_15m = (p15 - p0) / p0 if p15 else None
+            o.ret_1h = (p1h - p0) / p0 if p1h else None
+            o.ret_session = (pses - p0) / p0 if pses else None
+            if o.ret_15m is not None and o.score is not None:
+                o.hit = (o.score > 0) == (o.ret_15m > 0)
 
     def _regime_inputs(self):
         from mse_common.math.regime import RegimeInputs
@@ -645,6 +717,16 @@ class Engine:
         src.health = ad.health
 
     async def on_news_item(self, item: RawItem) -> None:
+        # surface CFTC COT positioning as structured context (never scored as a
+        # forecast) so the dashboard can show how specs are stacked (M4b).
+        if item.source == "cftc":
+            from services.ingest.live import parse_cftc_positioning
+
+            pos = parse_cftc_positioning(item)
+            if pos is not None:
+                self.store.set_positioning(pos)
+            # positioning is context only — never scored or aggregated as news
+            return
         # adapt a RawItem into the news path
         rec = NewsRecord(
             ts=item.published_at, source=item.source, external_id=item.external_id,

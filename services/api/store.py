@@ -8,6 +8,7 @@ calendar values) — revisions create new rows, never overwrites.
 from __future__ import annotations
 
 import asyncio
+import math
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -18,6 +19,7 @@ from mse_common.schemas import (
     ExpectedMove,
     Feedback,
     Outcome,
+    Positioning,
     SentimentSnapshot,
     Source,
     Story,
@@ -52,6 +54,7 @@ class Store:
         self.snapshots: dict[tuple[Instrument, Horizon], SentimentSnapshot] = {}
         self.expected: dict[tuple[Instrument, Horizon], ExpectedMove] = {}
         self.outcomes: list[Outcome] = []
+        self.positioning: dict[Instrument, "Positioning"] = {}
         self.feedback: list[Feedback] = []
         self.surprise_history: dict[str, list[float]] = {}
 
@@ -137,6 +140,34 @@ class Store:
             return None
         return (bars[-1].close - base) / base
 
+    def realized_vol_pct(self, inst: Instrument, window_minutes: int = 90) -> Optional[float]:
+        """Annualized realized volatility (percent) from stored 1m bars.
+
+        Used as the live fallback for expected-move calculation when no implied
+        vol feed (VIX/GVZ/VXN) is configured (M4). Returns None if there is not
+        enough bar history yet.
+        """
+        sym = self._instrument_symbol(inst)
+        if not sym:
+            return None
+        bars = self.bars.get(sym, [])
+        if len(bars) < 3:
+            return None
+        now = bars[-1].ts
+        recent = [b for b in bars if (now - b.ts).total_seconds() / 60.0 <= window_minutes]
+        if len(recent) < 3:
+            recent = bars[-30:]
+        closes = [b.close for b in recent if b.close > 0]
+        rets = [math.log(closes[i] / closes[i - 1]) for i in range(1, len(closes))]
+        if len(rets) < 2:
+            return None
+        mean = sum(rets) / len(rets)
+        var = sum((r - mean) ** 2 for r in rets) / (len(rets) - 1)
+        sd = math.sqrt(var)
+        # 390 one-minute bars per US session, 252 sessions per year
+        annual = sd * math.sqrt(390 * 252)
+        return annual * 100.0
+
     def _instrument_symbol(self, inst: Instrument) -> Optional[str]:
         for s, i in _SYMBOL_TO_INST.items():
             if i == inst and s in self.bars:
@@ -166,6 +197,12 @@ class Store:
     # ---- outcomes / accuracy ----
     def record_outcome(self, o: Outcome) -> None:
         self.outcomes.append(o)
+
+    def set_positioning(self, p: "Positioning") -> None:
+        self.positioning[p.instrument] = p
+
+    def positioning_list(self) -> list["Positioning"]:
+        return list(self.positioning.values())
 
     def snapshot_list(self):
         return list(self.snapshots.values())
