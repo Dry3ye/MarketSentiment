@@ -525,12 +525,17 @@ class Engine:
             if price is None:
                 continue
             iv = self.store.iv.get(inst, {})
+            realised = iv.get("realised")
+            if realised is None:
+                # Live fallback: derive realized vol from the M3 price bars so the
+                # expected-move band is populated even without a VIX/GVZ feed (M4).
+                realised = self.store.realized_vol_pct(inst)
             open_px = self._open.get(inst, price)
             elapsed = 0.0
             if inst in self._open_ts:
                 elapsed = max(0.0, (now - self._open_ts[inst]).total_seconds() / 60.0)
             vi = VolInputs(
-                price=price, implied_vol_pct=iv.get("iv"), realised_vol_pct=iv.get("realised"),
+                price=price, implied_vol_pct=iv.get("iv"), realised_vol_pct=realised,
                 prior_close=open_px, minutes_elapsed=elapsed, iv_stale=iv.get("stale", False),
             )
             for h in (Horizon.SESSION, Horizon.INTRADAY):

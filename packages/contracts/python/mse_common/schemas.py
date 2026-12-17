@@ -269,6 +269,24 @@ class Outcome(BaseModel):
     hit: Optional[bool] = None
 
 
+class Positioning(BaseModel):
+    """CFTC managed-money net positioning, surfaced as CONTEXT ONLY (brief §4).
+
+    This is not a forecast and is never used to compute a directional score on
+    its own; it is shown so the reader can see how large speculators are stacked.
+    """
+
+    model_config = ConfigDict(use_enum_values=False)
+
+    instrument: Instrument
+    net_contracts: int = 0  # + long bias, - short bias (managed-money)
+    lean: str = "flat"  # "long" | "short" | "flat"
+    net_pct: Optional[float] = None  # share of OI, when known
+    as_of: datetime = Field(default_factory=_now)
+    source: str = ""
+    note: str = "CFTC managed-money net positioning (weekly, lagged) — context only, not a forecast"
+
+
 # --------------------------------------------------------------------------
 # Feedback & health
 # --------------------------------------------------------------------------
