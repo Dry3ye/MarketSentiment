@@ -35,7 +35,7 @@ sources:
     weight: 1.0
     licence: {store: true, display: true, ai_processing: false}
     requires_key: true
-    params: {}
+    params: {poll_seconds: 3600}
 
   - id: bls
     type: calendar
@@ -43,7 +43,7 @@ sources:
     weight: 1.0
     licence: {store: true, display: true, ai_processing: false}
     requires_key: true
-    params: {}
+    params: {poll_seconds: 1800}
 
   - id: bea
     type: calendar
@@ -51,7 +51,7 @@ sources:
     weight: 1.0
     licence: {store: true, display: true, ai_processing: false}
     requires_key: true
-    params: {}
+    params: {poll_seconds: 3600}
 
   - id: finnhub
     type: news
@@ -59,7 +59,7 @@ sources:
     weight: 1.0
     licence: {store: true, display: true, ai_processing: false}
     requires_key: true
-    params: {}
+    params: {poll_seconds: 180}
 
   - id: marketaux
     type: news
@@ -67,7 +67,7 @@ sources:
     weight: 0.9
     licence: {store: true, display: true, ai_processing: false}
     requires_key: true
-    params: {}
+    params: {poll_seconds: 1200}
 
   - id: gdelt
     type: geo
@@ -75,7 +75,7 @@ sources:
     weight: 0.5
     licence: {store: true, display: true, ai_processing: false}
     requires_key: false
-    params: {}
+    params: {poll_seconds: 600}
 
   - id: sec
     type: filings
@@ -83,7 +83,7 @@ sources:
     weight: 1.0
     licence: {store: true, display: true, ai_processing: false}
     requires_key: false
-    params: {}
+    params: {poll_seconds: 1800}
 
   - id: cftc
     type: positioning
@@ -91,7 +91,7 @@ sources:
     weight: 0.8
     licence: {store: true, display: true, ai_processing: false}
     requires_key: false
-    params: {}
+    params: {poll_seconds: 21600}
 
   - id: rss
     type: news
@@ -100,9 +100,9 @@ sources:
     licence: {store: true, display: true, ai_processing: false}
     requires_key: false
     params:
+      poll_seconds: 900
       feeds:
-        - {name: "Reuters Markets", url: "https://www.reuters.com/markets/feed"}
-        - {name: "CNBC Finance", url: "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01"}
+        - {name: "Federal Reserve", url: "https://www.federalreserve.gov/feeds/press_monetary.xml"}
 
   - id: yahoo
     type: prices
@@ -114,3 +114,8 @@ sources:
       symbols: {NQ: "NQ=F", ES: "ES=F", GC: "GC=F"}
       interval: 1m
       range: 1d
+
+# User-requested, click-only reports. Background scoring remains local.
+wire_reports:
+  text_sources: [finnhub, marketaux, gdelt, rss, sec, replay]
+  publisher_pages: [finnhub, marketaux, gdelt, rss]

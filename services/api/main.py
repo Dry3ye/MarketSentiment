@@ -22,7 +22,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from mse_common.enums import Instrument, RunMode
-from mse_common.schemas import HealthReport
 from services.api.config import Config
 from services.api.engine import Engine
 from services.api.api import create_api
@@ -70,9 +69,13 @@ engine = build_engine()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from .calendar_feed import refresh_schedule
+    calendar = None if engine.store.replay else asyncio.create_task(refresh_schedule(app))
     task = asyncio.create_task(_run(engine))
     yield
     task.cancel()
+    if calendar:
+        calendar.cancel()
 
 
 async def _run(engine: Engine) -> None:
@@ -132,16 +135,6 @@ app.state.engine = engine
 def root():
     return {"service": "Market Sentiment Engine", "docs": "/docs", "ws": "/ws"}
 
-
-@app.get("/api/v1/health")
-def health():
-    return HealthReport(
-        run_mode=engine.run_mode.value,
-        replay=engine.store.replay,
-        sources=list(engine.store.sources.values()),
-        price_fresh=all(engine.store.price(i) is not None for i in (Instrument.NQ, Instrument.ES, Instrument.GC)),
-        news_fresh=bool(engine.store.last_update.get("news")),
-    ).model_dump(mode="json")
 
 
 app.include_router(create_api(engine))

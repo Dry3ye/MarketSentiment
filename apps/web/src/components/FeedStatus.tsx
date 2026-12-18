@@ -1,48 +1,81 @@
+import { Database } from "lucide-react";
 import { useStore } from "../store";
 
-const KIND_TEXT: Record<string, string> = {
-  news: "News",
-  calendar: "Calendar",
-  prices: "Prices",
-  replay: "Replay file",
-  filings: "Filings",
-  geo: "Geo",
-  positioning: "Positioning",
-};
-
-// Discloses missing / stale / mocked feeds (brief: UI must say so).
 export function FeedStatus() {
   const sources = useStore((s) => s.sources);
-  if (sources.length === 0) {
-    return (
-      <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded p-2">
-        No data sources active — nothing is being ingested.
-      </div>
-    );
-  }
+  const scoring = useStore((s) => s.scoring);
   return (
-    <div className="flex flex-wrap gap-2">
-      {sources.map((s) => {
-        const mocked = s.mocked === true;
-        const stale = s.fresh === false && !mocked;
-        const status = mocked ? "blocked" : stale ? "stale" : "live";
-        const color = mocked
-          ? "text-amber-300 border-amber-500/40"
-          : stale
-          ? "text-red-300 border-red-500/40"
-          : "text-emerald-300 border-emerald-500/40";
-        const label = mocked
-          ? `${KIND_TEXT[s.type] ?? s.type}: blocked`
-          : stale
-          ? `${KIND_TEXT[s.type] ?? s.type}: stale`
-          : `${KIND_TEXT[s.type] ?? s.type}: live`;
-        return (
-          <span key={s.id} title={s.note} className={`text-xs border rounded px-2 py-0.5 ${color}`}>
-            {label}
-            {s.note ? <span className="opacity-70"> · {s.note}</span> : null}
+    <section className="panel pad">
+      <h2>
+        <Database />
+        Feed health
+      </h2>
+      {!sources.length && <p>Waiting for source status…</p>}
+      <div className="line release">
+        <div>
+          <b>BabyPips</b> · calendar
+          <small>Opens separately · no automated data collection</small>
+        </div>
+        <a
+          href="https://www.babypips.com/economic-calendar"
+          target="_blank"
+          rel="noreferrer"
+        >
+          Open calendar ↗
+        </a>
+      </div>
+      {scoring && (
+        <div className="line release">
+          <div>
+            <b>OpenRouter</b> · Wire reports
+            <small>
+              {scoring.eligible.length
+                ? "AI-eligible sources: " + scoring.eligible.join(", ")
+                : "Opened reports send available article text and market statistics to OpenRouter. Background scoring uses local rules."}
+            </small>
+          </div>
+          <span>
+            {scoring.reports
+              ? "On demand"
+              : scoring.configured
+                ? scoring.eligible.length
+                  ? "Configured"
+                  : "Idle"
+                : "Disabled"}
           </span>
+        </div>
+      )}
+      {sources.map((s) => {
+        const last = s.health?.last_ok_at;
+        const state =
+          s.mocked || s.enabled === false
+            ? "Disabled"
+            : !s.fresh
+              ? "Unavailable"
+              : !last
+                ? "Pending"
+                : "Connected";
+        return (
+          <div className="line release" key={s.id}>
+            <div>
+              <b>{s.id.toUpperCase()}</b> · {s.type}
+              <small>{s.note}</small>
+            </div>
+            <div
+              className={
+                state === "Connected"
+                  ? "up"
+                  : state === "Unavailable"
+                    ? "down"
+                    : ""
+              }
+            >
+              {state}
+              <small>{last && new Date(last).toLocaleString()}</small>
+            </div>
+          </div>
         );
       })}
-    </div>
+    </section>
   );
 }

@@ -55,7 +55,7 @@ from services.ingest.replay import (
     chrono,
     load,
 )
-from services.ingest.base import AdapterKind, SourceMeta
+from services.ingest.base import AdapterKind, SourceMeta, SourceAdapter
 from services.analysis.score import Scorer
 from services.api.store import Store
 from services.api.ws import WSHub
@@ -113,6 +113,7 @@ class Engine:
         self._cluster_to_story: dict[str, str] = {}
         self._surprise_history: dict[str, list[float]] = {}
         self._counter = 0
+        self._sec_contact = os.environ.get("SEC_CONTACT_EMAIL", "").strip()
 
     # ------------------------------------------------------------------
     def build_weights(self) -> Weights:
@@ -144,8 +145,11 @@ class Engine:
             requires_key = bool(s.get("requires_key", False))
             approved = bool(s.get("approved", True))
             has_key = bool(self.config.key_for(s["id"]))
-            note = s.get("params", {}).get("url")
+            note = s.get("note")
 
+            if s["id"] == "sec" and not self._sec_contact:
+                enabled = False
+                note = "Set SEC_CONTACT_EMAIL in .env to identify requests to EDGAR"
             if self.run_mode == RunMode.LIVE and is_replay_source:
                 # replay file is not a live feed
                 active, mocked, fresh = False, True, False
@@ -163,13 +167,13 @@ class Engine:
                 if not active:
                     note = note or ("key required" if requires_key else "disabled")
                 if mocked:
-                    note = note or "ToS-blocked (display only)"
+                    note = "Display only · awaiting source approval"
 
             self.store.sources[s["id"]] = Source(
                 id=s["id"],
                 type=SourceType(s.get("type", "news")),
                 weight=float(s.get("weight", 1.0)),
-                enabled=enabled,
+                enabled=active, licence=s.get("licence", {}),
                 health=SourceHealth(ok=active),
                 note=note,
                 fresh=fresh,
@@ -316,7 +320,9 @@ class Engine:
 
         # score
         context = self._context()
-        result = await self.scorer.score(text, context)
+        source = self.store.sources.get(rec.source)
+        rules_only = source is not None and not source.licence.ai_processing
+        result = await self.scorer.score(text, context, force_rules=rules_only)
         if result.unscored or result.output is None:
             story.unscored = True
             story.latest_score = None
@@ -341,7 +347,8 @@ class Engine:
         return Story(
             id=sid,
             cluster_id=cluster,
-            headline=(rec.title or rec.text)[:200],
+            source_url=rec.url, source_excerpt=(rec.text or "")[:40000],
+            headline=rec.title or rec.text[:200],
             first_seen=rec.ts,
             item_count=1,
             source_count=1,
@@ -446,7 +453,26 @@ class Engine:
         await self.hub.publish("event.update", event.model_dump(mode="json"))
         if event.surprise_z is not None:
             await self._synthetic_event_story(event)
+        elif event.unit and event.period and not self.store.replay:
+            await self._release_story(event)
         await self.recompute()
+
+    async def _release_story(self, event):
+        # Observed values without a consensus are informational, never directional signals.
+        key = f"release-{event.id}-{event.period}-{event.actual}"
+        if key in self.store.stories:
+            return
+        from .discovery import release_metadata
+        release = release_metadata(event)
+        story = Story(
+            id=key, cluster_id=key, release=release,
+            headline=f"{event.name} · {event.period} · {event.actual:g}{event.unit}",
+            source_ids=["calendar"], source_url=release.get("url"),
+            first_seen=event.first_read_at or event.release_time,
+            status=StoryStatus.CONFIRMED, category=_SERIES_CATEGORY.get(event.series_id, Category.OTHER),
+        )
+        self.store.add_story(story)
+        await self.hub.publish("story.raw", self._story_view(story, scoring="reference"))
 
     async def _synthetic_event_story(self, event: EconomicEvent) -> None:
         if event.surprise_z is None:
@@ -664,6 +690,9 @@ class Engine:
             )
             key = self.config.key_for(s["id"])
             params = dict(s.get("params", {}))
+            if s["id"] == "sec":
+                meta.enabled = meta.enabled and bool(self._sec_contact)
+                params["contact"] = self._sec_contact
             if key:
                 params["api_key"] = key
             adapters.append(cls(meta, params))
@@ -673,34 +702,58 @@ class Engine:
         adapters = self._build_live_adapters()
         self._live_adapters = adapters
         interval = float(os.environ.get("LIVE_POLL_SECONDS", "30"))
-        ticks = 0
-        while True:
-            await self._live_tick(adapters)
-            ticks += 1
-            if max_ticks is not None and ticks >= max_ticks:
-                break
-            await asyncio.sleep(interval)
+        # A slow news batch must never delay the next price or calendar poll.
+        async def worker(ad):
+            if not ad.is_active(bool(self.config.key_for(ad.id))):
+                self._mark_source(ad)
+                return
+            ticks = 0
+            while max_ticks is None or ticks < max_ticks:
+                await self._poll_source(ad)
+                ticks += 1
+                if max_ticks is None or ticks < max_ticks:
+                    delay = max(interval, ad.params.get("poll_seconds", 0))
+                    if not ad.health.ok and ad.id in {"bea", "fred", "cftc"}:
+                        delay = max(interval, 120)
+                    await asyncio.sleep(delay)
+
+        await asyncio.gather(*(worker(ad) for ad in adapters))
 
     async def _live_tick(self, adapters: list[SourceAdapter]) -> None:
-        for ad in adapters:
-            has_key = bool(self.config.key_for(ad.id))
-            if not ad.is_active(has_key):
-                self._mark_source(ad)
-                continue
-            try:
-                if ad.kind == AdapterKind.CALENDAR and hasattr(ad, "fetch_events"):
-                    for ev in await ad.fetch_events():
-                        await self.on_event(ev)
-                elif ad.kind == AdapterKind.PRICES and hasattr(ad, "poll_bars"):
-                    await self._ingest_bars(await ad.poll_bars())
-                elif hasattr(ad, "poll"):
-                    for item in await ad.poll():
-                        await self.on_news_item(item)
-            except Exception as e:  # noqa: BLE001
-                ad.health = SourceHealth(
-                    ok=False, last_error=str(e)[:200],
-                    consecutive_failures=ad.health.consecutive_failures + 1,
-                )
+        await asyncio.gather(*(self._poll_source(ad) for ad in adapters))
+
+    async def _poll_source(self, ad: SourceAdapter) -> None:
+        if not ad.is_active(bool(self.config.key_for(ad.id))):
+            self._mark_source(ad)
+            return
+        src = self.store.sources.get(ad.id)
+        try:
+            if ad.kind == AdapterKind.CALENDAR:
+                rows = await ad.fetch_events()
+            elif ad.kind == AdapterKind.PRICES:
+                rows = await ad.poll_bars()
+            else:
+                rows = await ad.poll()
+            if src:
+                src.note = f"{len(rows)} record{'s' if len(rows) != 1 else ''} in last response"
+                if ad.id == "rss":
+                    src.note += " · Federal Reserve"
+                if ad.kind == AdapterKind.NEWS and ad.id != "cftc" and not src.licence.ai_processing:
+                    src.note += " · rules scoring"
+            if not rows and ad.health.ok:
+                ad.health = SourceHealth(ok=False, last_error="No usable records")
+            self._mark_source(ad)
+            if ad.kind == AdapterKind.PRICES:
+                await self._ingest_bars(rows)
+            elif ad.kind == AdapterKind.CALENDAR:
+                for event in rows:
+                    await self.on_event(event)
+            else:
+                for item in rows:
+                    await self.on_news_item(item)
+        except Exception as exc:
+            ad.health = SourceHealth(ok=False, last_error=type(exc).__name__,
+                                     consecutive_failures=ad.health.consecutive_failures + 1)
             self._mark_source(ad)
 
     def _mark_source(self, ad: SourceAdapter) -> None:
@@ -714,7 +767,24 @@ class Engine:
             return
         # sync health + freshness from the adapter's own health report
         src.fresh = ad.health.ok
-        src.health = ad.health
+        # Only publish controlled diagnostics. URLs may contain credentials.
+        if ad.health.last_error:
+            error = ad.health.last_error
+            reason = "Provider request failed"
+            if "429" in error:
+                reason = "Rate limited (429)"
+            elif "Timeout" in error:
+                reason = "Request timed out"
+            elif "403" in error:
+                reason = "Access denied (403)"
+            elif "401" in error:
+                reason = "Authentication failed (401)"
+            elif error == "No usable records":
+                reason = error
+            src.note = reason + " · retry scheduled"
+            src.health = ad.health.model_copy(update={"last_error": reason, "last_ok_at": src.health.last_ok_at})
+        else:
+            src.health = ad.health
 
     async def on_news_item(self, item: RawItem) -> None:
         # surface CFTC COT positioning as structured context (never scored as a

@@ -4,6 +4,7 @@
 export type Instrument = "NQ" | "ES" | "GC" | string;
 export type Horizon = "intraday" | "session" | "multi_day" | string;
 export type SentimentLabel =
+  | "mixed" | "no_material_news"
   | "strong_bullish"
   | "bullish"
   | "neutral"
@@ -35,6 +36,7 @@ export interface Snapshot {
 }
 
 export interface SentimentResponse {
+  expected_moves?: ExpectedMoveUpdate[];
   instrument: Instrument;
   price?: number;
   price_ts?: string;
@@ -84,18 +86,24 @@ export interface Story {
 }
 
 export interface EconomicEvent {
+  id: string;
+  tier?: string;
+  provider?: string;
+  release_time: string;
   name: string;
   country?: string;
   category?: string;
   scheduled_at?: string;
-  forecast?: number;
-  actual?: number;
-  surprise_z?: number;
-  typical_surprise?: number;
+  forecast?: number | null;
+  actual?: number | null;
+  surprise_z?: number | null;
+  typical_surprise?: number | null;
   scoreable?: boolean;
 }
 
 export interface SourceState {
+  enabled?: boolean;
+  health?: {last_ok_at?: string};
   id: string;
   type: string;
   weight?: number;
@@ -106,6 +114,7 @@ export interface SourceState {
 }
 
 export interface HealthResponse {
+  scoring?: { configured: boolean; reports?: boolean; eligible: string[] };
   run_mode: "replay" | "live";
   replay: boolean;
   sources: SourceState[];

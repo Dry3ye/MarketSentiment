@@ -126,3 +126,51 @@ def test_build_live_adapters_uses_registry():
     assert "gdelt" in ids and "fred" in ids and "cftc" in ids
     # ToS-blocked FF is still built (engine gates it via is_active)
     assert "forexfactory" in ids
+
+
+def test_provider_error_does_not_expose_key(monkeypatch):
+    monkeypatch.setenv("FINNHUB_API_KEY", "test-secret")
+    engine = _build_engine()
+    engine._register_sources()
+    adapter = next(a for a in engine._build_live_adapters() if a.id == "finnhub")
+    adapter.health = SourceHealth(ok=False, last_error="401 /news?token=test-secret")
+    engine._mark_source(adapter)
+    source = engine.store.sources["finnhub"]
+    assert not source.health.ok
+    assert "test-secret" not in source.model_dump_json()
+
+
+def test_slow_news_does_not_block_other_feeds():
+    async def exercise():
+        eng = _build_engine()
+        eng._register_sources()
+        ready = asyncio.Event()
+        slow = _FixtureNews([])
+        fast = _FixtureNews([])
+
+        async def wait_for_other_feed():
+            await ready.wait()
+            return []
+
+        async def publish_ready():
+            ready.set()
+            return []
+
+        slow.poll = wait_for_other_feed
+        fast.poll = publish_ready
+        await asyncio.wait_for(eng._live_tick([slow, fast]), timeout=1)
+        assert ready.is_set()
+
+    asyncio.run(exercise())
+
+
+def test_restricted_live_source_uses_rules(monkeypatch):
+    from unittest.mock import AsyncMock
+    eng = _build_engine()
+    eng._register_sources()
+    scoring = AsyncMock(wraps=eng.scorer.score)
+    monkeypatch.setattr(eng.scorer, "score", scoring)
+    item = _news_item("Fed signals rate cuts")
+    item.source = "finnhub"
+    asyncio.run(eng.on_news_item(item))
+    assert scoring.await_args.kwargs["force_rules"] is True

@@ -16,7 +16,7 @@ services:
     environment:
       RUN_MODE: ${RUN_MODE:-replay}
       REPLAY_SPEED: ${REPLAY_SPEED:-120}
-      REPLAY_FILE: ${REPLAY_FILE:-data/replay/session_1.jsonl}
+      REPLAY_PATH: ${REPLAY_PATH:-data/replay/session_1.jsonl}
       PYTHONPATH: /app/packages/contracts/python
     ports:
       - "8000:8000"

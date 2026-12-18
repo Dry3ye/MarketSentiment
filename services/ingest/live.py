@@ -8,7 +8,7 @@ same ``SourceAdapter`` interface so the engine and UI never change:
   * Macro/cal:   FRED (key), BLS (key), BEA (key), ForexFactory (display-only,
                  ToS-blocked -> disabled by default)
   * Positioning: CFTC COT (no key) — context only
-  * Filings:     SEC EDGAR (no key) — stubbed for M1
+  * Filings:     SEC EDGAR (declared contact)
 
 Every adapter fails soft: on missing key, HTTP error, or unparseable payload it
 marks its health unhealthy and returns ``[]`` (or ``None``), so the engine greys
@@ -18,6 +18,9 @@ the sandbox has no outbound network to the vendor.
 """
 from __future__ import annotations
 
+from email.utils import parsedate_to_datetime
+from html import unescape
+import asyncio
 import csv
 import hashlib
 import io
@@ -85,7 +88,7 @@ class GdeltAdapter(SourceAdapter):
             self.health = SourceHealth(ok=True, last_ok_at=_now())
             return items
         except Exception as e:  # noqa: BLE001
-            self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
+            self.health = SourceHealth(ok=False, last_error=type(e).__name__ + ": " + str(e)[:160], consecutive_failures=self.health.consecutive_failures + 1)
             return []
 
     def _parse(self, articles: list[dict]) -> list[RawItem]:
@@ -114,7 +117,7 @@ class GdeltAdapter(SourceAdapter):
     def _dt(s: Any) -> datetime:
         if not s:
             return _now()
-        return datetime.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+        return datetime.fromisoformat(str(s).replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
 # ---------------------------------------------------------------------------
@@ -131,12 +134,13 @@ class RssAdapter(SourceAdapter):
                 for f in feeds:
                     try:
                         r = await c.get(f["url"])
+                        r.raise_for_status()
                         items.extend(self._parse_feed(f.get("name", "rss"), r.text))
                     except Exception:
                         continue
             self.health = SourceHealth(ok=True, last_ok_at=_now())
         except Exception as e:  # noqa: BLE001
-            self.health = SourceHealth(ok=False, last_error=str(e)[:200])
+            self.health = SourceHealth(ok=False, last_error=type(e).__name__ + ": " + str(e)[:160])
         return items
 
     def _parse_feed(self, feed: str, xml: str) -> list[RawItem]:
@@ -149,16 +153,18 @@ class RssAdapter(SourceAdapter):
             link = re.search(r"<link[^>]*href=\"([^\"]+)\"", node, re.I) or link
             if not title:
                 continue
-            t = title.group(1) or title.group(2) or ""
+            t = unescape(title.group(1) or title.group(2) or "")
+            date = re.search(r"<pubDate>(.*?)</pubDate>", node, re.I)
+            published = parsedate_to_datetime(date[1].removeprefix("<![CDATA[").removesuffix("]]>")) if date else _now()
             out.append(
                 RawItem(
                     id=f"rss-{feed}-{len(out)}",
                     source=self.id,
                     external_id=f"{feed}-{len(out)}",
-                    url=(link.group(1).strip() if link else None),
+                    url=(link.group(1).strip().removeprefix("<![CDATA[").removesuffix("]]>") if link else None),
                     title=t.strip(),
                     text=t.strip(),
-                    published_at=_now(),
+                    published_at=published,
                     received_at=_now(),
                     processed_at=_now(),
                 )
@@ -185,7 +191,7 @@ class FinnhubAdapter(SourceAdapter):
             self.health = SourceHealth(ok=True, last_ok_at=_now())
             return items
         except Exception as e:  # noqa: BLE001
-            self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
+            self.health = SourceHealth(ok=False, last_error=type(e).__name__ + ": " + str(e)[:160], consecutive_failures=self.health.consecutive_failures + 1)
             return []
 
     def _parse(self, data: list[dict]) -> list[RawItem]:
@@ -220,14 +226,14 @@ class MarketauxAdapter(SourceAdapter):
             return []
         try:
             async with httpx.AsyncClient(timeout=15, headers=_HEADERS) as c:
-                r = await c.get("https://api.marketaux.com/v1/news/all", params={"api_token": key, "language": "en", "limit": 50})
+                r = await c.get("https://api.marketaux.com/v1/news/all", params={"api_token": key, "language": "en", "limit": 1})
                 r.raise_for_status()
                 data = r.json().get("data", [])
             items = self._parse(data)
             self.health = SourceHealth(ok=True, last_ok_at=_now())
             return items
         except Exception as e:  # noqa: BLE001
-            self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
+            self.health = SourceHealth(ok=False, last_error=type(e).__name__ + ": " + str(e)[:160], consecutive_failures=self.health.consecutive_failures + 1)
             return []
 
     def _parse(self, data: list[dict]) -> list[RawItem]:
@@ -268,7 +274,7 @@ class ForexFactoryAdapter(SourceAdapter):
             self.health = SourceHealth(ok=True, last_ok_at=_now())
             return out
         except Exception as e:  # noqa: BLE001
-            self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
+            self.health = SourceHealth(ok=False, last_error=type(e).__name__ + ": " + str(e)[:160], consecutive_failures=self.health.consecutive_failures + 1)
             return []
 
     def _parse(self, data: list[dict]) -> list[EconomicEvent]:
@@ -328,7 +334,7 @@ class FredAdapter(SourceAdapter):
                     try:
                         r = await c.get(
                             FRED_URL,
-                            params={"series_id": spec["provider_id"], "api_key": key, "file_type": "json", "limit": 2, "sort_order": "desc"},
+                            params={"series_id": spec["provider_id"], "api_key": key, "file_type": "json", "limit": 2, "sort_order": "desc", "units": "pc1"},
                         )
                         r.raise_for_status()
                         ev = self._parse_one(r.json(), spec["id"], spec["name"])
@@ -338,7 +344,7 @@ class FredAdapter(SourceAdapter):
                         continue
             self.health = SourceHealth(ok=True, last_ok_at=_now())
         except Exception as e:  # noqa: BLE001
-            self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
+            self.health = SourceHealth(ok=False, last_error=type(e).__name__ + ": " + str(e)[:160], consecutive_failures=self.health.consecutive_failures + 1)
         return out
 
     def _parse_one(self, json_obj: dict, internal_id: str, name: str) -> Optional[EconomicEvent]:
@@ -355,9 +361,9 @@ class FredAdapter(SourceAdapter):
             name=name,
             release_time=_to_dt(obs[0].get("date", _now())),
             tier=EventTier.T1,
-            forecast=previous,  # no consensus available without FF; use prior as baseline
-            previous=previous,
-            actual=actual,
+            forecast=None, period=obs[0]["date"][:7], unit="%",
+            previous=round(previous, 2) if previous is not None else None,
+            actual=round(actual, 2),
             source="fred",
         )
 
@@ -366,9 +372,9 @@ class FredAdapter(SourceAdapter):
 # BLS — CPI / NFP / unemployment / AHE actuals (key required)
 # ---------------------------------------------------------------------------
 DEFAULT_BLS_SERIES = [
-    {"provider_id": "CUUR0000SA0", "id": "cpi", "name": "CPI (MoM, SA)"},
-    {"provider_id": "PAYEMS", "id": "nfp", "name": "Non-Farm Payrolls"},
-    {"provider_id": "UNRATE", "id": "unemployment", "name": "Unemployment Rate"},
+    {"provider_id": "CUSR0000SA0", "id": "cpi", "name": "CPI (MoM, SA)"},
+    {"provider_id": "CES0000000001", "id": "nfp", "name": "Non-Farm Payrolls"},
+    {"provider_id": "LNS14000000", "id": "unemployment", "name": "Unemployment Rate"},
     {"provider_id": "CES0500000003", "id": "ahe", "name": "Average Hourly Earnings (YoY)"},
 ]
 
@@ -386,7 +392,7 @@ class BlsAdapter(SourceAdapter):
         out: list[EconomicEvent] = []
         body = {
             "seriesid": [s["provider_id"] for s in series],
-            "startyear": str(datetime.now().year - 1),
+            "startyear": str(datetime.now().year - 2),
             "endyear": str(datetime.now().year),
             "registrationkey": key,
         }
@@ -405,34 +411,49 @@ class BlsAdapter(SourceAdapter):
                     out.append(ev)
             self.health = SourceHealth(ok=True, last_ok_at=_now())
         except Exception as e:  # noqa: BLE001
-            self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
+            self.health = SourceHealth(ok=False, last_error=type(e).__name__ + ": " + str(e)[:160], consecutive_failures=self.health.consecutive_failures + 1)
         return out
 
     def _parse_one(self, series_json: dict, internal_id: str, name: str) -> Optional[EconomicEvent]:
-        vals = [d for d in series_json.get("data", []) if _num(d.get("value")) is not None]
-        if not vals:
+        levels = {}
+        for row in series_json.get("data", []):
+            if not re.fullmatch(r"M(0[1-9]|1[0-2])", row.get("period", "")):
+                continue
+            value = _num(row.get("value"))
+            if value is not None:
+                levels[int(row["year"])*12 + int(row["period"][1:])-1] = value
+        if not levels:
             return None
-        actual = _num(vals[0]["value"])
-        previous = _num(vals[1]["value"]) if len(vals) > 1 else None
+        latest = max(levels)
+
+        def reading(month):
+            value = levels.get(month)
+            if value is None:
+                return None
+            if internal_id == "unemployment":
+                return value
+            base = levels.get(month - (12 if internal_id == "ahe" else 1))
+            if not base:
+                return None
+            if internal_id == "nfp":
+                return value - base
+            return round(100 * (value / base - 1), 2)
+
+        actual = reading(latest)
         if actual is None:
             return None
         return EconomicEvent(
-            id=f"bls-{internal_id}",
-            series_id=internal_id,
-            name=name,
-            release_time=_now(),
-            tier=EventTier.T1,
-            forecast=previous,
-            previous=previous,
-            actual=actual,
-            source="bls",
+            id=f"bls-{internal_id}", series_id=internal_id, name=name,
+            release_time=_now(), tier=EventTier.T1, previous=reading(latest-1),
+            period=f"{latest//12}-{latest%12+1:02d}", unit="K" if internal_id == "nfp" else "%",
+            actual=actual, source="bls",
         )
 
 
 # ---------------------------------------------------------------------------
-# BEA — GDP (key required). NIPA Table T10105, latest quarter.
+# BEA — GDP (key required). NIPA Table T10101, latest quarter.
 # ---------------------------------------------------------------------------
-DEFAULT_BEA_SERIES = [{"table": "T10105", "id": "gdp", "name": "GDP (QoQ, annualised)"}]
+DEFAULT_BEA_SERIES = [{"table": "T10101", "id": "gdp", "name": "GDP (QoQ, annualised)"}]
 BEA_URL = "https://apps.bea.gov/api/data/"
 
 
@@ -467,9 +488,15 @@ class BeaAdapter(SourceAdapter):
                             out.append(ev)
                     except Exception:
                         continue
-            self.health = SourceHealth(ok=True, last_ok_at=_now())
+            if out:
+                self.health = SourceHealth(ok=True, last_ok_at=_now())
+            else:
+                self.health = SourceHealth(
+                    ok=False, last_error="No BEA data returned",
+                    consecutive_failures=self.health.consecutive_failures + 1,
+                )
         except Exception as e:  # noqa: BLE001
-            self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
+            self.health = SourceHealth(ok=False, last_error=type(e).__name__ + ": " + str(e)[:160], consecutive_failures=self.health.consecutive_failures + 1)
         return out
 
     def _parse_one(self, json_obj: dict, internal_id: str, name: str) -> Optional[EconomicEvent]:
@@ -478,7 +505,8 @@ class BeaAdapter(SourceAdapter):
             .get("Results", {})
             .get("Data", [])
         )
-        rows = [d for d in data if _num(d.get("DataValue")) is not None]
+        rows = [d for d in data if str(d.get("LineNumber", "1")) == "1" and _num(d.get("DataValue")) is not None]
+        rows.sort(key=lambda d: d.get("TimePeriod", ""), reverse=True)
         if not rows:
             return None
         latest = rows[0]
@@ -488,7 +516,7 @@ class BeaAdapter(SourceAdapter):
         return EconomicEvent(
             id=f"bea-{internal_id}",
             series_id=internal_id,
-            name=f"{name} ({latest.get('TimePeriod', '')})",
+            name=name, period=latest.get("TimePeriod"), unit="%",
             release_time=_now(),
             tier=EventTier.T1,
             forecast=None,
@@ -508,24 +536,48 @@ _COT_MARKETS = {
     "E-MINI S&P": "ES",
     "GOLD": "GC",
 }
-CFTC_FUTURES_OPTIONS_URL = "https://www.cftc.gov/dea/options/com_deacmesf.htm"
+_COT_MARKETS["NASDAQ MINI"] = "NQ"
 
 
 class CftcAdapter(SourceAdapter):
-    kind = AdapterKind.NEWS  # emits context items that flow through scoring like news
+    kind = AdapterKind.NEWS
 
     async def poll(self) -> list[RawItem]:
-        url = self.params.get("url", CFTC_FUTURES_OPTIONS_URL)
-        try:
-            async with httpx.AsyncClient(timeout=20, headers=_HEADERS) as c:
-                r = await c.get(url)
-                r.raise_for_status()
-                items = self._parse_csv(r.text)
-            self.health = SourceHealth(ok=True, last_ok_at=_now())
-            return items
-        except Exception as e:  # noqa: BLE001
-            self.health = SourceHealth(ok=False, last_error=str(e)[:200], consecutive_failures=self.health.consecutive_failures + 1)
-            return []
+        # TFF reports leveraged funds for equity futures. Disaggregated reports
+        # use managed money for gold. Use exact contract codes to exclude micros.
+        datasets = [
+            ("gpe5-46if", ("209742", "13874A"), "lev_money_positions_", "", "leveraged-funds"),
+            ("72hh-3qpy", ("088691",), "m_money_positions_", "_all", "managed-money"),
+        ]
+        items = []
+        async with httpx.AsyncClient(timeout=20, headers=_HEADERS) as client:
+            for dataset, codes, prefix, suffix, group in datasets:
+                try:
+                    values = ",".join(f"'{code}'" for code in codes)
+                    response = await client.get(
+                        f"https://publicreporting.cftc.gov/resource/{dataset}.json",
+                        params={"$where": f"cftc_contract_market_code in ({values})",
+                                "$order": "report_date_as_yyyy_mm_dd DESC", "$limit": 10})
+                    response.raise_for_status()
+                    seen = set()
+                    for row in response.json():
+                        code = row["cftc_contract_market_code"]
+                        if code not in codes or code in seen:
+                            continue
+                        net = int(row[prefix+"long"+suffix]) - int(row[prefix+"short"+suffix])
+                        direction = "long" if net >= 0 else "short"
+                        market = row["market_and_exchange_names"]
+                        title = f"CFTC COT: {group} {direction} {abs(net):,} contracts in {market}"
+                        date = datetime.fromisoformat(row["report_date_as_yyyy_mm_dd"]).replace(tzinfo=timezone.utc)
+                        items.append(RawItem(id=f"cftc-{code}", source=self.id, external_id=code,
+                                             title=title, text=title, published_at=date,
+                                             received_at=_now(), processed_at=_now()))
+                        seen.add(code)
+                except (httpx.HTTPError, KeyError, TypeError, ValueError):
+                    continue
+        self.health = SourceHealth(ok=True, last_ok_at=_now()) if items else SourceHealth(
+            ok=False, last_error="No usable records")
+        return items
 
     def _parse_csv(self, text: str) -> list[RawItem]:
         """Parse the CFTC disaggregated futures+options report.
@@ -578,7 +630,7 @@ class CftcAdapter(SourceAdapter):
 
 
 _POSITIONING_RE = re.compile(
-    r"managed-money (long|short) ([\d,]+) contracts in (.+?)\.?\s*$",
+    r"(?:managed-money|leveraged-funds) (long|short) ([\d,]+) contracts in (.+?)\.?\s*$",
     re.IGNORECASE,
 )
 
@@ -613,13 +665,39 @@ def parse_cftc_positioning(raw: RawItem) -> "Positioning | None":
 
 
 # ---------------------------------------------------------------------------
-# SEC EDGAR — company filings (no key). Stubbed for M1.
-# ---------------------------------------------------------------------------
+# SEC EDGAR company submissions (requires a declared contact).
 class SecAdapter(SourceAdapter):
     kind = AdapterKind.NEWS
+    companies = {"Apple": "0000320193", "Microsoft": "0000789019", "Nvidia": "0001045810"}
 
     async def poll(self) -> list[RawItem]:
-        return []
+        contact = self.params.get("contact")
+        if not contact:
+            return []
+        items = []
+        async with httpx.AsyncClient(timeout=15, headers={"User-Agent": f"MarketSentiment {contact}"}) as client:
+            for company, cik in self.companies.items():
+                await asyncio.sleep(0.25)
+                try:
+                    r = await client.get(f"https://data.sec.gov/submissions/CIK{cik}.json")
+                    r.raise_for_status()
+                    recent = r.json()["filings"]["recent"]
+                    for i, form in enumerate(recent["form"]):
+                        if form not in {"8-K", "10-Q", "10-K"}:
+                            continue
+                        accession = recent["accessionNumber"][i]
+                        date = _to_dt(recent["acceptanceDateTime"][i])
+                        url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{accession}-index.htm"
+                        title = f"{company} filed {form} with the SEC"
+                        items.append(RawItem(id=accession, source=self.id, external_id=accession,
+                                             url=url, title=title, text=title, published_at=date,
+                                             received_at=_now(), processed_at=_now()))
+                        break
+                except (httpx.HTTPError, KeyError, IndexError, ValueError):
+                    continue
+        self.health = SourceHealth(ok=True, last_ok_at=_now()) if items else SourceHealth(
+            ok=False, last_error="No usable records")
+        return items
 
 
 # ---------------------------------------------------------------------------
@@ -696,7 +774,8 @@ class YahooPricesAdapter(SourceAdapter):
                             params={"interval": self._interval, "range": self._range},
                         )
                         r.raise_for_status()
-                        out.extend(self._parse_chart(sym, r.json()))
+                        bars = self._parse_chart(sym, r.json())
+                        out.extend(bars[-self._max_bars:] if self._max_bars else bars)
                     except Exception as exc:  # noqa: BLE001
                         self.health = SourceHealth(
                             ok=False,
@@ -710,8 +789,6 @@ class YahooPricesAdapter(SourceAdapter):
                 ok=False, last_error=str(exc)[:200],
                 consecutive_failures=self.health.consecutive_failures + 1,
             )
-        if self._max_bars:
-            out = out[-self._max_bars:]
         return out
 
 

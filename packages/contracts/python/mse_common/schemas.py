@@ -133,6 +133,9 @@ class Analysis(BaseModel):
 
 
 class Story(BaseModel):
+    release: Optional[dict] = None
+    source_url: Optional[str] = None
+    source_excerpt: Optional[str] = None
     model_config = ConfigDict(use_enum_values=False)
 
     id: str
@@ -173,6 +176,8 @@ class EventSeriesConfig(BaseModel):
 
 
 class EconomicEvent(BaseModel):
+    period: Optional[str] = None
+    unit: Optional[str] = None
     model_config = ConfigDict(use_enum_values=False)
 
     id: str

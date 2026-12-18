@@ -16,11 +16,13 @@ export interface InstrumentState {
   snapshots: Snapshot[];
   expected_move?: ExpectedMoveUpdate;
   price?: number;
+  price_ts?: string;
   regime?: string;
   fresh?: boolean;
 }
 
 interface AppState {
+  scoring?: HealthResponse["scoring"];
   connected: boolean;
   replay: boolean;
   regime?: string;
@@ -99,7 +101,7 @@ export const useStore = create<AppState>((set) => ({
     }),
   upsertEvent: (e) =>
     set((state) => {
-      const without = state.events.filter((x) => x.name !== e.name);
+      const without = state.events.filter((x) => x.id !== e.id);
       return { events: [e, ...without] };
     }),
   upsertSentiment: (snap) =>
@@ -124,6 +126,7 @@ export const useStore = create<AppState>((set) => ({
   setREST: (health, instruments) =>
     set((state) => ({
       replay: health.replay,
+      scoring: health.scoring,
       sources: health.sources,
       instruments: { ...state.instruments, ...instruments },
     })),

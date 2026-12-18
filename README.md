@@ -33,26 +33,24 @@ are used for each paid source in the brief.
   processing until the owner approves; disabled by default.
 - The UI **discloses any missing / stale / mocked feed** (see the status chips).
 
-## Quick start (replay, one command)
+## Local setup
+
+From the directory containing the Makefile, with Python 3.12, Node 20, Bash 4.3+ and Make installed, run
 
 ```bash
-# backend (FastAPI) — no keys required
-python -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt
-PYTHONPATH=packages/contracts/python uvicorn services.api.main:app --port 8000
-#   or: RUN_MODE=replay REPLAY_SPEED=120 uvicorn services.api.main:app
-
-# frontend (React + Vite)
-cd apps/web && npm install && npm run dev   # http://localhost:5173
+make install
+test -e .env || install -m 600 .env.example .env
+make dev
 ```
 
-Open the dashboard — you'll see the **REPLAY MODE** banner and a live headline
-stream driving the NQ / ES / GC sentiment cards.
+Open http://127.0.0.1:5173 and check http://127.0.0.1:8000/api/v1/health.
+Press Ctrl+C to stop both servers. Run `make dev` again to restart the replay.
+The API reads .env at startup. Exported shell variables take precedence.
 
 ### Docker (one command, for the user's machine)
 
 ```bash
-cp .env.example .env     # all keys blank => replay mode
+test -e .env || install -m 600 .env.example .env
 docker compose up --build
 # dashboard: http://localhost:8080   api docs: http://localhost:8000/docs
 ```
@@ -138,10 +136,11 @@ Baseline headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
     green.
 
 ### Live mode
-```bash
-RUN_MODE=live FINNHUB_API_KEY=xxx FRED_API_KEY=yyy BLS_API_KEY=zzz uvicorn services.api.main:app
-# or set the keys in .env (FRED_API_KEY / BLS_API_KEY / BEA_API_KEY / FINNHUB_API_KEY / MARKETAUX_API_KEY)
-```
+
+Run `RUN_MODE=live make dev` for one session or set `RUN_MODE=live` in .env.
+Yahoo prices, GDELT, RSS and CFTC can run without keys. Add optional keys
+to the root .env using the provider links in .env.example. Restart after edits
+and check feed status for freshness. Keep secrets out of apps/web.
 
 Optional LLM scoring (M2) — add your own OpenRouter free-tier key to let the
 engine score stories with a model instead of the rules fallback:
@@ -149,7 +148,7 @@ engine score stories with a model instead of the rules fallback:
 ```bash
 OPENROUTER_API_KEY=sk-or-...            # enables LLM scoring
 OPENROUTER_MODEL=meta-llama/llama-3.3-8b-instruct:free   # any :free model id
-DAILY_CAP=5.0                          # USD/day hard cap; falls back to rules past it
+DAILY_CAP=5.0                          # Local estimate only. Set spending limits at OpenRouter.
 USE_LLM=true                           # set false to force the rules scorer
 ```
 Keyless sources (GDELT, RSS) work immediately; keyed sources activate once their
@@ -235,3 +234,9 @@ reflect this in real time.
     capture, CORS lockdown, and API‑token gating; **88 tests green** total.
 
 - All milestones M0–M6 are complete and merged to `main`.
+
+### Market Wire article reports
+
+Opening a report sends the selected headline, available feed excerpt, readable publisher text and the market snapshot to the configured free OpenRouter model. Background scoring is separate. The source lists in `config/sources.yaml` under `wire_reports` control which feeds supply text and which links the backend visits. Only include material you can share. The reader follows public HTTPS links and caps extracted text at 40,000 characters. An aggregator, paywall or unavailable page can leave only the feed excerpt or headline. Opening a live story also searches Google News and Bluesky using selected event terms and a date window. The model receives matching headlines and public posts as separate evidence. Community commentary is unverified. The X link opens a filtered search without calling a paid API. Replay skips online discovery.
+
+Automatic reports use an in-memory five-minute cache. Coverage and discussion are cached for ten minutes. If OpenRouter is rate limited, the desk retains the sources and shows rule-based context for ES, NQ and gold. Market measurements use the latest stored quote timestamps, which can lag wall time. Changes since publication describe coincident moves, not a causal attribution. Unverified macro surprises are withheld.

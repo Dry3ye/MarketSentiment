@@ -11,6 +11,8 @@ export function labelColor(label?: SentimentLabel): string {
 
 export function labelText(label?: SentimentLabel): string {
   switch (label) {
+    case "mixed": return "Mixed";
+    case "no_material_news": return "No signal";
     case "strong_bullish":
       return "Strong Bullish";
     case "bullish":
@@ -34,7 +36,7 @@ export function scoreColor(score: number): string {
   return "text-slate-400";
 }
 
-export function fmtNum(n?: number, digits = 1): string {
+export function fmtNum(n?: number | null, digits = 1): string {
   if (n === undefined || n === null || Number.isNaN(n)) return "—";
   return n.toFixed(digits);
 }

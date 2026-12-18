@@ -88,7 +88,7 @@ def test_fred_parse_one():
     assert ev.series_id == "pce"
     assert ev.actual == 3.0
     assert ev.previous == 2.8
-    assert ev.forecast == 2.8  # prior used as baseline when no consensus
+    assert ev.forecast is None  # previous is not a consensus estimate
 
 
 def test_bls_parse_one():
@@ -122,3 +122,39 @@ def test_cftc_parse_csv():
 @pytest.mark.parametrize("name", list(live_mod.LIVE_ADAPTERS))
 def test_registry_has_class(name):
     assert callable(live_mod.LIVE_ADAPTERS[name])
+
+
+def test_bea_inactive_key_is_unhealthy(monkeypatch):
+    import asyncio
+    import httpx
+
+    async def inactive(self, url, **kwargs):
+        return httpx.Response(200, request=httpx.Request("GET", url),
+                              json={"BEAAPI": {"Results": {"Error": {"APIErrorDescription": "UserID not active"}}}})
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", inactive)
+    adapter = live_mod.BeaAdapter(_meta("bea", SourceType.CALENDAR, requires_key=True), {"api_key": "test"})
+    assert asyncio.run(adapter.fetch_events()) == []
+    assert not adapter.health.ok
+
+
+def test_sec_declared_contact_and_filings(monkeypatch):
+    import asyncio
+    import httpx
+
+    async def fixture(self, url, **kwargs):
+        assert "test@example.org" in self.headers["User-Agent"]
+        recent = {"form": ["4", "8-K"], "accessionNumber": ["a", "b"],
+                  "acceptanceDateTime": ["", "2026-11-12T12:30:00Z"]}
+        return httpx.Response(200, request=httpx.Request("GET", url),
+                              json={"filings": {"recent": recent}})
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fixture)
+    ad = live_mod.SecAdapter(_meta("sec"), {"contact": "test@example.org"})
+    rows = asyncio.run(ad.poll())
+    assert len(rows) == 3 and all("8-K" in row.title for row in rows)
+
+
+def test_rss_preserves_published_time():
+    ad = live_mod.RssAdapter(_meta("rss"), {})
+    assert ad._parse_feed("wire", _read("rss.xml"))[0].published_at.year == 2024

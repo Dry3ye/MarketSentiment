@@ -2,11 +2,11 @@
   "Results": {
     "series": [
       {
-        "seriesID": "PAYEMS",
+        "seriesID": "CES0000000001",
         "data": [
-          { "year": "2024", "period": "M07", "periodName": "July", "value": "+114", "latest": true },
-          { "year": "2024", "period": "M06", "periodName": "June", "value": "+206" },
-          { "year": "2024", "period": "M05", "periodName": "May", "value": "+218" }
+          { "year": "2024", "period": "M07", "periodName": "July", "value": "159114", "latest": true },
+          { "year": "2024", "period": "M06", "periodName": "June", "value": "159000" },
+          { "year": "2024", "period": "M05", "periodName": "May", "value": "158794" }
         ]
       }
     ]

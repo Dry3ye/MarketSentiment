@@ -8,7 +8,7 @@ export function ReplayBanner() {
   return (
     <div className="bg-amber-500 text-black font-semibold text-center py-1.5 px-4 text-sm flex items-center justify-center gap-3">
       <span className="rounded bg-black/20 px-2 py-0.5 tracking-wide">REPLAY MODE</span>
-      <span>Simulated data · controllable clock · no live keys in use</span>
+      <span>Simulated data · controllable clock · recorded session</span>
     </div>
   );
 }
